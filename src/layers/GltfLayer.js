@@ -371,6 +371,9 @@ class GltfLayerType extends LayerType {
       }
     }
   }
+
+  // Model-vertex space — no source data row.
+  pickInfo() { return { dataIndex: null } }
 }
 
 const gltfLayerType = new GltfLayerType()

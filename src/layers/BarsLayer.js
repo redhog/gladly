@@ -162,6 +162,12 @@ class BarsLayerType extends LayerType {
       },
     }]
   }
+
+  // Instance = one bin. The x/y columns are already per-bin, so the bin index
+  // IS the data row of those columns.
+  pickInfo(regl, parameters, data, plot, layer, { index }) {
+    return { dataIndex: index, bin: index }
+  }
 }
 
 export const barsLayerType = new BarsLayerType()

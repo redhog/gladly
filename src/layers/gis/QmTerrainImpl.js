@@ -511,4 +511,9 @@ export class QmTerrainImpl extends LayerType {
       }
     }
   }
+
+  // Quantized-mesh terrain — a hit vertex belongs to tile `tile` but maps to no source data row.
+  pickInfo(regl, parameters, data, plot, layer, { tile }) {
+    return { dataIndex: null, tile }
+  }
 }

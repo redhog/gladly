@@ -765,7 +765,7 @@ See [Tiled Data](../tiled-data.md) for the internal offset model.
 
 ### Instanced layers
 
-For instanced layers (`instanceCount !== null`), `a_pickId` is a per-instance attribute (divisor 1). The `dataIndex` returned by `plot.pick()` is therefore the **instance** index into the per-instance attribute arrays. When reading back picked values, filter out per-vertex attributes:
+For instanced layers (`instanceCount !== null`), `a_pickId` is a per-instance attribute (divisor 1), so the decoded `primitive.index` is the **instance** index. The default `pickInfo` therefore returns that instance index as `dataIndex` (see [Mapping a hit back to data](#mapping-a-hit-back-to-data-pickinfo) below) — no instancing-specific code is needed in `pickInfo`. When reading back picked values from the result, filter out per-vertex attributes (they are not indexed by the instance id):
 
 ```javascript
 const { layer, dataIndex } = result
@@ -777,9 +777,72 @@ const row = Object.fromEntries(
 )
 ```
 
+### Mapping a hit back to data: `pickInfo`
+
+GPU picking decodes a hit into **primitive space** — a `{ tile, index }` where `index` is
+the *vertex* index (non-instanced) or *instance* index (instanced) within `tile`. How a
+primitive maps back to the user's data rows is **layer-type specific** (a `lines` segment
+spans two rows; a `bars` instance is one pre-aggregated bin; a `tile` mesh vertex is no
+data row at all). A layer type expresses that mapping by supplying a `pickInfo` function.
+
+`pickInfo` **mirrors `createLayer`**: it is supplied the same way (a `pickInfo` entry in
+the constructor config, or a `pickInfo` method on a subclass prototype), and its leading
+four arguments are exactly what `createLayer` received, so it can reference the same
+parameters and data the layer was built from:
+
+```javascript
+pickInfo(regl, parameters, data, plot, layer, primitive) → object
+```
+
+| Argument | Description |
+|----------|-------------|
+| `regl` | the regl context |
+| `parameters` | the layer's config parameters (same object `createLayer` got) |
+| `data` | `plot.currentData` (the same `DataGroup` `createLayer` got) |
+| `plot` | the `Plot` |
+| `layer` | the created `Layer` — any per-layer state the factory stashed is reachable via `layer.*` |
+| `primitive` | `{ tile, index, globalId }` — the decoded hit. `index` is within-tile: the **vertex** index for a non-instanced layer, or the **instance** index for an instanced one (`instanceCount !== null`), because `a_pickId` is bound per-instance (divisor 1). `globalId` is the raw pre-offset id across all tiles |
+
+**Return a free-form object.** `plot.pick()` spreads it into the result after the fixed
+fields (`layerIndex, configLayerIndex, tile, index, layer`), so the layer type names its
+own keys. It must return an **object** (never `undefined`/`null`) — the default and every
+built-in do.
+
+- **`dataIndex`** is the convention for "the source row this hit maps to." Return it
+  (even as `null`) so callers can rely on the key. It is **tile-local** — paired with the
+  result's `tile`, a caller reads `layer.attributes[col][tile][dataIndex]` (tiled) or
+  `layer.attributes[col][dataIndex]` (non-tiled). Use **`null`** specifically for
+  "no single source row" so `result.dataIndex != null` is a reliable test.
+- Add any extra keys the layer knows (`segment`, `bin`, geo coords, …).
+
+**Default (no `pickInfo` supplied): identity** — `{ dataIndex: primitive.index }`, correct
+for 1-vertex-per-row layers like `points`. Built-ins override where that is wrong or lossy:
+
+```javascript
+// lines — instance = segment between consecutive rows
+pickInfo(regl, parameters, data, plot, layer, { index }) {
+  return { dataIndex: index, segment: index, endpoints: [index, index + 1] }
+}
+
+// bars — instance = bin; the x/y columns are already per-bin
+pickInfo(regl, parameters, data, plot, layer, { index }) { return { dataIndex: index, bin: index } }
+
+// colorbar / colorbar2d / filterbar — decorative, no data row
+pickInfo() { return { dataIndex: null } }
+
+// tile / terrain — raster mesh: no data row, but the hit tile is known
+pickInfo(regl, parameters, data, plot, layer, { tile }) { return { dataIndex: null, tile } }
+```
+
 ### Layers that override `createDrawCommand`
 
-If a layer type overrides `createDrawCommand` entirely (e.g. `TileLayer`), the automatic `a_pickId` / `gladly_apply_color` injection does not apply. Such layers are not pickable and `plot.pick()` will never return a hit for them. This is by design.
+A layer type that overrides `createDrawCommand` but still routes through the base
+(`LayerType.prototype.createDrawCommand.call(this, …)`, as `tile`/`terrain` do) keeps the
+automatic `a_pickId` / `gladly_apply_color` injection and remains pickable — its
+`pickInfo` runs normally. A layer type that replaces `createDrawCommand` entirely and
+returns a bare draw function with no pick encoding (e.g. `gltf`) gets no pick injection, so
+`plot.pick()` never returns a hit for it; its `pickInfo` (returning `{ dataIndex: null }`)
+is defensive only.
 
 ---
 
@@ -794,7 +857,7 @@ new LayerType({ name,
                 colorAxisQuantityKinds,
                 filterAxisQuantityKinds,
                 getAxisConfig,
-                vert, frag, schema, createLayer })
+                vert, frag, schema, createLayer, createDrawCommand, pickInfo })
 ```
 
 | Parameter | Type | Description |
@@ -811,6 +874,21 @@ new LayerType({ name,
 | `frag` | string | GLSL fragment shader |
 | `schema` | function | `(data) => JSONSchema` |
 | `createLayer` | function | `(parameters, data) => Array<{ attributes, uniforms, primitive?, vertexCount?, instanceCount?, attributeDivisors?, blend? }>` — GPU data only; each element becomes one `Layer` |
+| `createDrawCommand` | function | `(regl, layer, plot) => drawConfig` — override shader compilation. Optional; the base implementation handles axis/color/filter injection. |
+| `pickInfo` | function | `(regl, parameters, data, plot, layer, primitive) => object` — map a pick hit to data space; merged into the `plot.pick()` result. Optional; defaults to identity `{ dataIndex: index }`. See [Picking Support](#picking-support). |
+
+**Generic function injection.** Beyond the named hooks above, **any other
+function-valued config property** is copied onto the instance, so a new overridable
+method can be added declaratively without subclassing:
+
+```javascript
+new LayerType({ name: 'my-layer', vert, frag, schema, createLayer,
+                myHelper(a, b) { /* reachable as this.myHelper(...) */ } })
+```
+
+The reserved internal method names (`resolveAxisConfig`, `createLayer`,
+`createDrawCommand`, `schema`, `pickInfo`) are never clobbered this way — `pickInfo` and
+the other named hooks go through their own dedicated slots.
 
 **`getAxisConfig` return shape:**
 

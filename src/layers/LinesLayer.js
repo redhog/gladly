@@ -183,6 +183,11 @@ class LinesLayerType extends ScatterLayerTypeBase {
     this.frag = makeLinesFrag(hasFirst, hasSecond)
     return await super.createDrawCommand(regl, layer, plot)
   }
+
+  // Instance = one segment between consecutive rows. Map to the leading endpoint row.
+  pickInfo(regl, parameters, data, plot, layer, { index }) {
+    return { dataIndex: index, segment: index, endpoints: [index, index + 1] }
+  }
 }
 
 export const linesLayerType = new LinesLayerType()

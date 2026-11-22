@@ -317,10 +317,40 @@ Returns `null` if nothing was hit, or:
   configLayerIndex: 0,  // index into config.layers[] (the user-facing layer list)
   layerIndex: 0,        // index into the internal GPU layer array (may differ when a layer type emits multiple draw calls)
   tile: 0,              // tile index (0 for non-tiled layers; 0..N-1 for N-tile layers)
-  index: 12345,         // vertex index within the tile (non-instanced) or instance index (instanced layers)
-  layer: <Layer>        // the Layer object — layer.attributes holds the raw data
+  index: 12345,         // primitive index within the tile — vertex (non-instanced) or instance (instanced) index
+  layer: <Layer>,       // the Layer object — layer.attributes holds the raw data
+  dataIndex: 12345,     // ← supplied by the layer type: the source-data row this hit maps to (see below)
+  // …plus any extra keys the layer type chose to add (e.g. `segment`, `bin`)
 }
 ```
+
+**`plot.pick(x, y)` is the only call an application makes.** The fixed keys
+(`configLayerIndex`, `layerIndex`, `tile`, `index`, `layer`) are always present; the
+layer type then interprets the primitive hit and **merges its own keys in**, so the
+result also carries whatever that layer type reports — conventionally `dataIndex`, plus
+per-type extras. (Layer-type authors supply this mapping via `pickInfo`; see
+[Writing Layer Types — Picking](../extension-api/LayerTypes.md#picking-support). An app
+never calls `pickInfo` itself.)
+
+- **`dataIndex`** — the source-data row the hit maps to. Every built-in returns it. By
+  default it equals `index` (1 vertex = 1 data row), which is the case for `points`;
+  `lines` maps the segment to its leading endpoint row, `bars` to the bin row.
+- **`dataIndex: null`** — the sentinel for "this primitive has no single source row":
+  decorative layers (`colorbar`, `colorbar2d`, `filterbar`), raster meshes (`tile`,
+  `terrain`), and model meshes (`gltf`). Test `result.dataIndex != null` for "has a row".
+
+**`dataIndex` is relative to `tile` — it is a within-tile row index, not a global one.**
+For a tiled layer the data columns are `Float32Array[]` (one array per tile), so
+`dataIndex` alone does not locate a datum; it must be paired with `tile`:
+
+```
+value for column `col` = layer.attributes[col][tile][dataIndex]   // tiled layer (Float32Array[])
+                       = layer.attributes[col][dataIndex]          // non-tiled layer (tile === 0)
+```
+
+For a non-tiled layer `tile` is always `0`, so the distinction collapses and `dataIndex`
+reads as a plain row index. (A globally-unique id across all tiles is available to
+layer-type authors as `globalId` on the pick `primitive`.)
 
 To read the data values at the picked point:
 
@@ -330,21 +360,22 @@ plot.on('mouseup', async (e) => {
   const result = await plot.pick(e.clientX - rect.left, e.clientY - rect.top)
   if (!result) return
 
-  const { configLayerIndex, tile, index, layer } = result
+  const { configLayerIndex, tile, dataIndex, layer } = result
+  if (dataIndex == null) return   // aggregate/raster/decorative layer — no source row
   const isInstanced = layer.instanceCount !== null
 
-  // For non-tiled layers: tile is always 0, index is the row in the attribute arrays.
-  // For tiled layers (Float32Array[] attributes): index is the row within tile `tile`.
+  // dataIndex is the row within tile `tile`. For non-tiled layers tile is always 0.
   const attrs = Object.entries(layer.attributes)
     .filter(([k]) => !isInstanced || (layer.attributeDivisors[k] ?? 0) === 1)
   const tileAttrs = Object.fromEntries(
-    attrs.map(([k, v]) => [k, Array.isArray(v) ? v[tile]?.[index] : v[index]])
+    attrs.map(([k, v]) => [k, Array.isArray(v) ? v[tile]?.[dataIndex] : v[dataIndex]])
   )
-  console.log(`layer=${configLayerIndex} tile=${tile} index=${index}`, tileAttrs)
+  console.log(`layer=${configLayerIndex} tile=${tile} dataIndex=${dataIndex}`, tileAttrs)
 })
 ```
 
-For instanced layers (e.g. `rects`), `index` is the **instance** index. Filter out per-vertex attributes (divisor 0) using `layer.attributeDivisors`.
+For instanced layers (e.g. `bars`), `dataIndex` is the **instance** (bin) index. Filter
+out per-vertex attributes (divisor 0) using `layer.attributeDivisors`.
 
 `configLayerIndex` indexes into the `config.layers` array you passed to `plot.update()` and is the most useful identifier for application code. `layerIndex` indexes the internal GPU draw-call array, which may differ when a single layer spec produces multiple draw calls.
 

@@ -968,6 +968,11 @@ class TileLayerType extends LayerType {
     const drawConfig = await LayerType.prototype.createDrawCommand.call(this, regl, layer, plot)
     return { ...drawConfig, depth: { enable: false } }
   }
+
+  // Raster mesh — a hit vertex belongs to tile `tile` but maps to no source data row.
+  pickInfo(regl, parameters, data, plot, layer, { tile }) {
+    return { dataIndex: null, tile }
+  }
 }
 
 export const tileLayerType = new TileLayerType()

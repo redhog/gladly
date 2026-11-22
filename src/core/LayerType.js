@@ -85,19 +85,36 @@ function injectInto(src, helpers) {
   return version + precisions.join('\n') + '\n' + injected + '\n' + body
 }
 
+// Names the generic function-injection loop (Part B) must never copy onto the
+// instance, because they are internal methods whose public behaviour would break if
+// an arbitrary config function shadowed them.
+const RESERVED_METHODS = new Set([
+  'resolveAxisConfig', 'createLayer', 'createDrawCommand', 'schema', 'pickInfo',
+])
+
+// Config keys the explicit constructor block already consumes; the generic loop
+// skips these (they are handled above, not arbitrary hooks).
+const HANDLED_KEYS = new Set([
+  'name', 'suppressWarnings',
+  'xAxis', 'xAxisQuantityKind', 'yAxis', 'yAxisQuantityKind', 'zAxis', 'zAxisQuantityKind',
+  'colorAxisQuantityKinds', 'colorAxis2dQuantityKinds', 'filterAxisQuantityKinds',
+  'getAxisConfig', 'vert', 'frag', 'schema', 'createLayer', 'createDrawCommand', 'pickInfo',
+])
+
 export class LayerType {
-  constructor({
-    name,
-    xAxis, xAxisQuantityKind,
-    yAxis, yAxisQuantityKind,
-    zAxis, zAxisQuantityKind,
-    colorAxisQuantityKinds,
-    colorAxis2dQuantityKinds,
-    filterAxisQuantityKinds,
-    getAxisConfig,
-    vert, frag, schema, createLayer, createDrawCommand,
-    suppressWarnings = false
-  }) {
+  constructor(cfg) {
+    const {
+      name,
+      xAxis, xAxisQuantityKind,
+      yAxis, yAxisQuantityKind,
+      zAxis, zAxisQuantityKind,
+      colorAxisQuantityKinds,
+      colorAxis2dQuantityKinds,
+      filterAxisQuantityKinds,
+      getAxisConfig,
+      vert, frag, schema, createLayer, createDrawCommand, pickInfo,
+      suppressWarnings = false
+    } = cfg
     this.name = name
     this.suppressWarnings = suppressWarnings
     this.xAxis = xAxis
@@ -116,6 +133,38 @@ export class LayerType {
     if (createLayer) this._createLayer = createLayer
     if (getAxisConfig) this._getAxisConfig = getAxisConfig
     if (createDrawCommand) this.createDrawCommand = createDrawCommand
+    if (pickInfo) this._pickInfo = pickInfo        // ← mirrors _createLayer
+
+    // Generic function injection: any OTHER function-valued config property is
+    // attached to the instance, so future overridable hooks need no subclass. The
+    // named hooks above are skipped (HANDLED_KEYS); reserved internal method names are
+    // never clobbered (RESERVED_METHODS).
+    for (const [key, val] of Object.entries(cfg)) {
+      if (HANDLED_KEYS.has(key) || RESERVED_METHODS.has(key)) continue
+      if (typeof val === 'function') this[key] = val
+    }
+  }
+
+  /**
+   * Map a pick hit from primitive space (vertex/instance index within a tile) to
+   * data space. Mirrors createLayer's calling convention: the leading
+   * (regl, parameters, data, plot) are exactly what createLayer received, so a layer
+   * type's pickInfo can reference the same parameters/data it built from. The
+   * pick-specific `layer` (the created Layer — per-layer state stashed by the factory
+   * is reachable via layer.*) and `primitive` (decoded pick coords) are appended.
+   * Returns a free-form object that Plot.pick() merges into its result.
+   * Default (no _pickInfo supplied): identity (1 vertex = 1 data row).
+   * @param {import('regl').Regl} regl
+   * @param {object} parameters          the layer's config parameters
+   * @param {DataGroup} data             plot.currentData
+   * @param {Plot} plot
+   * @param {Layer} layer
+   * @param {{ tile: number, index: number, globalId: number }} primitive
+   * @returns {object}  merged into the pick result (e.g. { dataIndex })
+   */
+  pickInfo(regl, parameters, data, plot, layer, primitive) {
+    if (this._pickInfo) return this._pickInfo.call(this, regl, parameters, data, plot, layer, primitive)
+    return { dataIndex: primitive.index }
   }
 
   async createDrawCommand(regl, layer, plot) {

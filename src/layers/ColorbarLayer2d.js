@@ -82,6 +82,9 @@ class Colorbar2dLayerType extends LayerType {
       vertexCount: 4,
     }]
   }
+
+  // Decorative 2D gradient quad — no source data row.
+  pickInfo() { return { dataIndex: null } }
 }
 
 export const colorbar2dLayerType = new Colorbar2dLayerType()

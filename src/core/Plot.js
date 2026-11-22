@@ -1574,15 +1574,21 @@ export class Plot extends GlBase {
           result = null
         } else {
           const layerIndex = pixels[0] - 1
-          const dataIndex = (pixels[1] << 16) | (pixels[2] << 8) | pixels[3]
+          const globalId = (pixels[1] << 16) | (pixels[2] << 8) | pixels[3]
           const layer = this.layers[layerIndex]
           const offsets = layer._tilePickOffsets ?? [0]
           let tile = 0
           for (let t = offsets.length - 1; t >= 0; t--) {
-            if (offsets[t] <= dataIndex) { tile = t; break }
+            if (offsets[t] <= globalId) { tile = t; break }
           }
-          const index = dataIndex - offsets[tile]
-          result = { layerIndex, configLayerIndex: layer.configLayerIndex, tile, index, layer }
+          const index = globalId - offsets[tile]
+          // The layer type interprets the primitive hit into data space. parameters is
+          // recovered from the live config (each config.layers[i] is a single-key
+          // { layerTypeName: parameters } object; configLayerIndex indexes straight in),
+          // and data is this.currentData — exactly what createLayer received.
+          const parameters = Object.values(this.currentConfig.layers[layer.configLayerIndex])[0]
+          const info = layer.type.pickInfo(this.regl, parameters, this.currentData, this, layer, { tile, index, globalId })
+          result = { layerIndex, configLayerIndex: layer.configLayerIndex, tile, index, layer, ...info }
         }
       })
     } finally {

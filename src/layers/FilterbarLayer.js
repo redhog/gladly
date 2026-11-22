@@ -49,6 +49,9 @@ class FilterbarLayerType extends LayerType {
       vertexCount: 0,
     }]
   }
+
+  // Nothing is rendered — no source data row.
+  pickInfo() { return { dataIndex: null } }
 }
 
 export const filterbarLayerType = new FilterbarLayerType()
