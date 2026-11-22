@@ -181,7 +181,7 @@ export class PlotGroup {
     for (const [plotName, plot] of this._plots) {
       for (const layerSpec of plot.currentConfig?.layers ?? []) {
         const selName = Object.values(layerSpec)[0]?.selection
-        if (selName) _push(selPlots, selName, plotName)
+        if (selName && selName !== 'none') _push(selPlots, selName, plotName)
       }
     }
 

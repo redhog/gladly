@@ -112,7 +112,7 @@ function buildPlotSchema(data, config) {
               ...layerSchema,
               properties: {
                 ...(layerSchema.properties ?? {}),
-                selection: { type: 'string', default: '', description: 'Selection channel name. Layers sharing the same name and data object are linked.' },
+                selection: { type: 'string', default: 'none', description: 'Selection channel name. Layers sharing the same name and data object are linked. "none" (the default) means no selection.' },
               },
               required: layerSchema.required ?? [],
             }
@@ -598,7 +598,7 @@ export class Plot extends GlBase {
       let lassoSpecs
       if (interactions.lasso === true) {
         const selectionNames = [...new Set(
-          layers.flatMap(layerSpec => Object.values(layerSpec).map(cfg => cfg.selection).filter(Boolean))
+          layers.flatMap(layerSpec => Object.values(layerSpec).map(cfg => cfg.selection).filter(s => s && s !== 'none'))
         )]
         lassoSpecs = selectionNames.map(selection => ({ selection, trigger: 'shift' }))
       } else {
@@ -1194,7 +1194,7 @@ export class Plot extends GlBase {
       }
       if (this._initEpoch !== epoch) return
       for (const layer of gpuLayers) {
-        const selectionName = parameters.selection || null
+        const selectionName = (parameters.selection && parameters.selection !== 'none') ? parameters.selection : null
         if (selectionName && this._lastRawDataArg != null) {
           const N = layer.instanceCount ?? layer.vertexCount ?? 0
           const selCol = globalSelectionRegistry.register(
