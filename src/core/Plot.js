@@ -907,6 +907,8 @@ export class Plot extends GlBase {
       zScaleType: zIsLog ? 1.0 : 0.0,
       u_is3D:    this._is3D ? 1.0 : 0.0,
       depthEnable: this._is3D,
+      // Pick draws packed integer ids; blending would corrupt them, so force it off.
+      blendEnable: pickMode > 0.5 ? false : true,
       u_mvp:     resolvedMvp,
       viewport:  resolvedViewport,
       count: layer.vertexCount
@@ -1543,9 +1545,12 @@ export class Plot extends GlBase {
 
     if (glX < 0 || glX >= this.width || glY < 0 || glY >= this.height) return null
 
+    // The pick pass must be depth-tested exactly like the visible render: 3D layers
+    // enable the depth test (depthEnable), so without a depth attachment overlapping
+    // sheets resolve by draw order (wrong instance) and thin geometry misses entirely.
     const fbo = this.regl.framebuffer({
       width: this.width, height: this.height,
-      colorFormat: 'rgba', colorType: 'uint8', depth: false, stencil: false,
+      colorFormat: 'rgba', colorType: 'uint8', depth: true, stencil: false,
     })
 
     for (const node of this._dataTransformNodes) {
@@ -1555,13 +1560,33 @@ export class Plot extends GlBase {
       for (const col of layer._dataColumns ?? []) await col.refresh(this)
     }
 
+    // Picking must draw each layer with the SAME viewport and MVP as the visible
+    // render (_drawSync), or the hit geometry lands somewhere other than what's on
+    // screen and every pick misses. In 3D the visible render uses the full viewport
+    // and the margin-adjusted axisMvp; in 2D the margin viewport and the plain camera
+    // MVP. (Keep this in sync with _drawSync.)
+    const cameraMvp = this._camera ? this._camera.getMVP() : mat4Identity()
+    let layerViewport, layerMvp
+    if (this._is3D) {
+      const sx = this.plotWidth  / this.width
+      const sy = this.plotHeight / this.height
+      const cx = (this.margin.left   - this.margin.right) / this.width
+      const cy = (this.margin.bottom - this.margin.top)   / this.height
+      const Mvp = new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, cx, cy, 0, 1])
+      layerMvp = mat4Multiply(Mvp, cameraMvp)
+      layerViewport = { x: 0, y: 0, width: this.width, height: this.height }
+    } else {
+      layerMvp = cameraMvp
+      layerViewport = { x: this.margin.left, y: this.margin.bottom, width: this.plotWidth, height: this.plotHeight }
+    }
+
     let result = null
     try {
       this.regl({ framebuffer: fbo })(() => {
-        this.regl.clear({ color: [0, 0, 0, 0] })
+        this.regl.clear({ color: [0, 0, 0, 0], depth: 1 })
         for (let i = 0; i < this.layers.length; i++) {
           const layer = this.layers[i]
-          const props = this._buildLayerProps(layer, i, { pickMode: 1.0 })
+          const props = this._buildLayerProps(layer, i, { pickMode: 1.0, viewport: layerViewport, mvp: layerMvp })
           layer.draw(props)
         }
         var pixels

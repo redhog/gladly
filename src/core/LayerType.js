@@ -474,9 +474,12 @@ export class LayerType {
       primitive: layer.primitive,
       lineWidth: layer.lineWidth,
       count: regl.prop("count"),
+      // blendEnable is a prop so picking can force it off: the pick pass writes integer
+      // ids packed into RGBA, and src-alpha blending (alpha = low id byte) would scale
+      // those bytes away, destroying the id. Defaults to true for the visible render.
       ...(Object.keys(layer.colorAxes).length > 0 || Object.keys(layer.colorAxes2d).length > 0
-        ? { blend: { enable: true, func: { srcRGB: 'src alpha', dstRGB: 'one minus src alpha', srcAlpha: 0, dstAlpha: 1 } } }
-        : layer.blend ? { blend: layer.blend } : {})
+        ? { blend: { enable: regl.prop("blendEnable"), func: { srcRGB: 'src alpha', dstRGB: 'one minus src alpha', srcAlpha: 0, dstAlpha: 1 } } }
+        : layer.blend ? { blend: { ...layer.blend, enable: regl.prop("blendEnable") } } : {})
     }
 
     if (layer.instanceCount !== null) {
