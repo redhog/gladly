@@ -157,7 +157,8 @@ Sketch:
 ```js
 async _applyUpdate({ config, data } = {}) {
   const dataChanged = data !== undefined && data !== this._lastRawDataArg
-  if (config !== undefined && !dataChanged && this.currentConfig && this._rawData) {
+  // `_isReady()` gate is load-bearing — see "The `_isReady()` gate" below.
+  if (config !== undefined && !dataChanged && this.currentConfig && this._rawData && this._isReady()) {
     const decision = this._classifyConfigChange(config)   // 'noop' | 'uniforms' | 'rebuild'
     if (decision === 'noop')     { this.currentConfig = config; this.scheduleRender(); return }
     if (decision === 'uniforms') {
@@ -171,6 +172,47 @@ async _applyUpdate({ config, data } = {}) {
 }
 ```
 (The exact short-circuit in `update()` can then delegate to this, or be left as a cheap pre-filter.)
+
+#### The `_isReady()` gate (why the fast path only runs on built, current layers)
+
+The fast path must be entered **only when `this._isReady()`** (`src/core/Plot.js:625`,
+`_readyEpoch === _initEpoch`). This is not an optimisation — it is a correctness requirement that
+closes a race between the uniform fast path and an **in-flight `_initialize()`**.
+
+The hazard: `_applyLayerParamDeltas` calls `this.layers[i].set(param, value)`, whose gate consults
+`uniformParameterNames()`. Its **convention** branch (the `u_X`↔`X` closure match) reads the live GPU
+layer via `_anyLayer()` → `this._layers`. But `_initialize()` **empties `this._layers` at its start**
+(`src/core/Plot.js:532`) and **refills it incrementally**, pushing one layer at a time with
+`await tdrYield()` between (`src/core/Plot.js:1221-1223`). So for the entire duration of a rebuild —
+including the partially-pushed middle — `uniformParameterNames()` under-reports: convention params are
+invisible (only `x-uniform`-flagged params survive, since the flag check does not touch `_layers`).
+
+Without the gate, a `config` round-trip arriving while a rebuild is in flight (a `ResizeObserver`
+`forceUpdate`, a `PlotGroup` sibling update, or a prior `update()` still awaiting) misbehaves:
+
+- A **convention-param-only** diff (e.g. `pointSize`) is classified **`'rebuild'`** — not stale, but a
+  silent, non-deterministic loss of the fast path (the same `pointSize` update fast-paths or rebuilds
+  depending purely on timing).
+- A **flagged-param-only** diff is classified **`'uniforms'`** and `set()` runs against an empty/partial
+  `_layers`; it does not throw, but then relies on a delicate identity coincidence (the in-flight
+  `_initialize` happening to read the same mutated layer-entry object the identity-preserving commit
+  keeps) to not drop the delta.
+
+`this._isReady()` is **exactly** the predicate that excludes all of this, where a `this._layers.length > 0`
+check would **not**:
+
+- It is **false for the whole in-flight window**, including the incremental-push gap where `_layers` is
+  only partially filled — because `_initEpoch` is bumped at the **start** of `_initialize`
+  (`src/core/Plot.js:515`) and `_readyEpoch` only catches up at the **end** (`src/core/Plot.js:617`).
+  A length check is true the instant the first layer is pushed, still mid-rebuild.
+- It is **false before the first build** (`_readyEpoch` starts `-1`, `_initEpoch` `0`).
+- The uniform fast path **never touches the epochs**, so it leaves `_isReady()` true — consecutive
+  fast-path updates stay on the fast path.
+
+When the gate is false the dispatch falls through to the **full `_initialize()`** — the plan's declared
+safe default, and the current behaviour anyway (an in-flight rebuild means a rebuild is already
+happening). So `set()` is only ever invoked on built, current layers: the gate never throws, convention
+detection is deterministic, and the in-flight-interleaving reasoning above cannot arise.
 
 ### In-place application details
 
@@ -251,7 +293,9 @@ This is the single place the two carveouts diverge in *how* they commit `current
 5. Add `_commitUniformConfig(newConfig)` that updates `currentConfig` while **preserving layer-entry
    identity** (see the identity constraint) — the one commit path both deltas share.
 6. Add `setColorscale(qk, name)` and `setAlphaBlend(qk, v)` to `AxisRegistry`.
-7. Hook the dispatch at the top of `_applyUpdate` (`src/core/Plot.js:239`), before sizing / `_initialize`.
+7. Hook the dispatch at the top of `_applyUpdate` (`src/core/Plot.js:239`), before sizing / `_initialize`,
+   **gated on `this._isReady()`** (`src/core/Plot.js:625`) so the fast path runs only on built, current
+   layers; when not ready, fall through to the full rebuild (see "The `_isReady()` gate").
 8. Leave `update()`'s existing equality short-circuit in place (or thin it to defer to
    `_classifyConfigChange`).
 9. No change to `_initialize`'s rebuild body.
@@ -260,6 +304,19 @@ This is the single place the two carveouts diverge in *how* they commit `current
 
 ## Testing
 
+> **Settle before asserting "no rebuild".** Every test that does an initial `update()` then a second
+> `update({config})` and asserts `_initialize` was **not** called must first wait until the plot is
+> ready (`_readyEpoch === _initEpoch`, e.g. await `requestAnimationFrame` in a short loop). The
+> `ResizeObserver` fires an initial rAF `forceUpdate()` on a freshly-observed plot; if that rebuild is
+> still in flight at the second `update()`, the `_isReady()` gate (correctly) routes it to a full
+> rebuild and the assertion fails intermittently. This is the same `settle()` guard used in
+> `test/layer-handle.test.js`. Applies to "skips rebuild", "zoom round-trip does not rebuild", the
+> layer-parameter delta tests, and the identity-preserved test.
+
+- **Fast path is gated on readiness:** issue an `update({config})` with only a carved/uniform change
+  while a rebuild is in flight (`_isReady()` false); assert it takes the **rebuild** path (full
+  `_initialize`), not the uniform path — the fast path must never run against an empty/partial
+  `_layers`.
 - **Each carved field skips rebuild:** spy on `_initialize` (or a layer's buffer creation). For each
   of `min`/`max` (spatial), `min`/`max` (color), `scale` (spatial), `scale` (color), `colorscale`,
   `alpha_blend`, `clamp_min`/`clamp_max` changed alone: assert `_initialize` was **not** called, the
@@ -316,6 +373,13 @@ in place (no rebuild), while any other config change rebuilds.
 - **Layer-entry identity.** Committing `currentConfig` by blanket-swapping the layer entries (instead of
   the identity-preserving commit) would silently drop every layer-parameter delta. Covered by the
   identity-preserved test.
+- **In-flight rebuild race (gated by `_isReady()`).** The layer-parameter applier calls `set()`, whose
+  convention gate reads the live `_layers`, which `_initialize()` empties and refills incrementally. An
+  `update({config})` arriving during an in-flight rebuild (resize, `PlotGroup` sibling, prior update)
+  would otherwise either silently lose the fast path (convention param mis-classified `'rebuild'`) or run
+  `set()` against an empty/partial `_layers`. Gating the fast path on `this._isReady()` deterministically
+  routes those updates to a full rebuild instead — correctness is never at risk, and the cost is bounded
+  (a rebuild is already in flight). See "The `_isReady()` gate".
 - **`getConfig()` round-trip fidelity.** The host must feed back a config whose non-carved fields are
   stable; float-formatting / key-order differences in the *stripped* portion will (correctly) force a
   rebuild. This is a host-app memoization concern, documented, not fixed here.
