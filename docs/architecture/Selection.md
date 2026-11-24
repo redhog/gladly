@@ -12,7 +12,7 @@ The GPU-driven lasso selection pipeline finds **all** data points inside the dra
 | `SelectionRegistry` | `src/selection/SelectionRegistry.js` | `WeakMap<dataRef, Map<name, entry>>` — allocates and owns one `SelectionColumn` per (dataRef, name) pair (shared across all plots using the same data + name); sets `col._onWrite` to call `scheduleRender()` on every consumer plot; no copy-propagation logic |
 | `Selection` | `src/selection/Selection.js` | User-facing wrapper for one (dataRef, plot, name) triple; implements `ColumnData`; owns the per-tile CPU mirror (`_arrays: Float32Array[] | null`); fires subscribers on change |
 | `SelectionLink` | `src/selection/SelectionLink.js` | `linkSelections(selA, selB)` — wires two `Selection` objects bidirectionally via their `subscribe` APIs |
-| `LassoMask` | `src/selection/LassoMask.js` | SVG polyline overlay drawn while the user drags; no role in the GPU pipeline |
+| `LassoMask` | `src/selection/LassoMask.js` | Rasterises the lasso polygon into a float RGBA FBO via a regl `triangles` draw (fan from centroid); a GPU visual-overlay mask, no SVG |
 | `PositionCapture` | `src/selection/PositionCapture.js` | Pass 1 — runs the layer's vertex shader in capture mode, scatter-writing NDC positions into a float FBO |
 | `SelectionTestPass` | `src/selection/SelectionTestPass.js` | Pass 2 — instanced draw, one instance per primitive; reads positions from Pass 1 FBO, tests against lasso polygon, scatter-writes into one `SelectionColumn` tile |
 | `SelectionPipeline` | `src/selection/SelectionPipeline.js` | Orchestrates the two passes per layer per tile; converts lasso vertices to NDC |

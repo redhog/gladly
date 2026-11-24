@@ -1,6 +1,6 @@
 # Plot
 
-The main plotting container that manages WebGL rendering and SVG axes.
+The main plotting container that manages WebGL rendering, including the axes (lines, tick marks, and billboard labels all drawn on the WebGL canvas).
 
 ---
 
@@ -12,7 +12,7 @@ new Plot(container)
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `container` | HTMLElement | Parent `<div>`. Must have explicit CSS dimensions. Canvas and SVG are created inside it automatically. |
+| `container` | HTMLElement | Parent `<div>`. Must have explicit CSS dimensions. The WebGL canvas is created inside it automatically. |
 
 The margin is not a constructor option — it is computed per side from what each side actually draws (see [Margins](#margins)), configurable through `config.margins`.
 
@@ -151,7 +151,7 @@ const handle = plot.on('mousemove', (e, coords) => {
 handle.remove()
 ```
 
-> **Note:** Listeners are registered on `window` in the capture phase so that they fire before D3 zoom's internal handlers (which call `stopImmediatePropagation` on `mouseup` for left-click pan gestures). Events are filtered to those whose `target` is inside the plot container, so multiple plots on the same page do not interfere. Events on gladly's own controls inside the container (elements marked `data-gladly-control`, such as the [typed axis limit](../configuration/PlotConfiguration.md#typed-axis-limits) field) are left out, so a click on it is not a click on the plot.
+> **Note:** Listeners are registered on `window` in the capture phase so that they fire before any handler the interaction code or the page itself attaches further down. Events are filtered to those whose `target` is inside the plot container, so multiple plots on the same page do not interfere. Events on gladly's own controls inside the container (elements marked `data-gladly-control`, such as the [typed axis limit](../configuration/PlotConfiguration.md#typed-axis-limits) field) are left out, so a click on it is not a click on the plot.
 
 #### Synthetic plot events
 

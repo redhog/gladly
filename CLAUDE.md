@@ -125,7 +125,7 @@ npm start
 - Axes use D3 scales with lazy initialization; accessed via `plot.axes[name]` (stable Proxy)
 - Selections are GPU 0/1 masks per data point; accessed via `plot.selections[name]` (stable Proxy, same pattern as axes); implement `ColumnData` so they can be used as layer attributes
 - Cross-plot selection sync requires `linkSelections(selA, selB)` or `PlotGroup` with `autoLink: true`
-- Rendering uses dual surfaces: WebGL canvas + SVG overlay
+- Rendering is a single WebGL canvas; everything (data, axis lines, tick marks, tick labels) is drawn on it — tick/title labels as GPU billboards sampled from a `TickLabelAtlas` texture, no SVG or DOM overlay
 - Unit validation prevents incompatible data on same axis
 
 ## Workflow Instructions for Claude Code

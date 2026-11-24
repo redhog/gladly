@@ -322,7 +322,7 @@ These files are stubs (`// Merged into AxisRegistry.js`). All color and filter a
 
 **Purpose:** Handles zoom and pan interactions.
 
-Attached to the plot SVG during `_initialize()`. Detects which region the gesture starts in (plot area, or an individual axis margin) and updates only the relevant D3 scales. Uses cursor-anchored zoom: the data value under the cursor stays fixed as the scale is expanded/contracted. Works in log space for log-scale axes.
+Constructed during `_initialize()`, binding native pointer, touch, and wheel listeners directly to the plot's WebGL canvas (no D3 zoom behaviour, no SVG). Detects which region the gesture starts in (plot area, or an individual axis margin) and updates only the relevant D3 scales. Uses cursor-anchored zoom: the data value under the cursor stays fixed as the scale is expanded/contracted. Works in log space for log-scale axes.
 
 Each gesture loop (mouse-drag, touch-drag, touch-zoom, wheel) **skips a locked axis** (`plot.isAxisLocked`) before calling `setDomain`, so free axes of the same gesture still move; this covers 2D and 3D alike (3D rotation never calls `setDomain`, so locks do not touch it). A plain left **click** on an axis title — mousedown then mouseup with movement under `CLICK_SLOP_PX` — toggles that axis's lock on mouseup via `plot.setAxisLocked`; a drag past the slop pans/rotates instead. `_titleBandHit()` resolves the 2D title band (the outer strip of the margin, beyond the tick and label bands, of a side whose title is drawn); `_resolveTitleToggleTarget()` uses it in 2D and a single resolved axis with a drawn title in 3D.
 

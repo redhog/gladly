@@ -103,7 +103,7 @@ Plot._initialize()
   │       (3D: fixed full margin on every side); recompute plotWidth/plotHeight;
   │       axisRegistry.resize(plotWidth, plotHeight) updates the scale ranges
   │
-  ├─> Plot.initZoom()   — see Interaction Cycle below
+  ├─> new ZoomController(this)   — binds canvas interaction listeners; see Interaction Cycle below
   │
   └─> Plot.scheduleRender()
       └─> getMasterCanvas().schedulePlotRender(this)
@@ -198,26 +198,26 @@ MasterCanvas._tick(rafTime)   [called by requestAnimationFrame]
 ### Setup
 
 ```
-plot.initZoom()
-  ├─> Append full-coverage SVG <rect> (the zoom capture surface)
-  ├─> Create D3 zoom behaviour:
-  │   ├─> scaleExtent [0.5, 50]
-  │   ├─> On wheel: zoom only (no translate)
-  │   └─> On drag: pan (translate)
-  └─> Attach zoom to SVG element
-      └─> On each zoom event → _handleZoom(event)
+new ZoomController(plot)   // during Plot._initialize()
+  └─> Bind native listeners directly on the WebGL canvas:
+      ├─> 'mousedown' / 'mousemove' / 'mouseup' → drag-pan (2D) or orbit (3D)
+      ├─> 'touchstart' / 'touchmove' / 'touchend' → drag-pan and pinch-zoom
+      ├─> 'wheel' → zoom toward the cursor (factor 1.15 per notch)
+      └─> 'contextmenu' → preventDefault (right-press is handled internally)
 ```
+
+D3 is used only for scale math (`d3-scale`); there is no `d3-zoom` behaviour and no SVG capture surface. Each gesture resolves the region under the cursor (`_getRegion`) and updates only that region's d3 scales via `setDomain`, keeping the data value under the cursor fixed.
 
 ### Plot-area zoom (all axes)
 
 ```
 User scrolls / drags in the plot area
   │
-  ├─> D3 zoom event fires
+  ├─> Native wheel / mouse event fires on the canvas
   ├─> Region detected: "plot_area"
   │
   ├─> For each of the four possible axes:
-  │   ├─> Get current D3 scale
+  │   ├─> Get current d3-scale
   │   ├─> Determine anchor: data value at mouse position (stays fixed under cursor)
   │   ├─> Apply scale factor / translate
   │   └─> Update scale domain
@@ -230,10 +230,10 @@ User scrolls / drags in the plot area
 ```
 User scrolls / drags over an individual axis label area
   │
-  ├─> D3 zoom event fires
+  ├─> Native wheel / mouse event fires on the canvas
   ├─> Region detected: e.g. "xaxis_bottom"
   │
-  ├─> Get that axis's D3 scale
+  ├─> Get that axis's d3-scale
   ├─> Determine anchor at mouse position
   ├─> Apply transform to that scale only
   │
