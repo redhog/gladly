@@ -827,12 +827,12 @@ const TILE_VERT = `#version 300 es
 const TILE_FRAG = `#version 300 es
   precision mediump float;
   uniform sampler2D tileTexture;
-  uniform float opacity;
+  uniform float u_opacity;
   in vec2 vUv;
 
   void main() {
     vec4 color = texture(tileTexture, vUv);
-    fragColor = gladly_apply_color(vec4(color.rgb, color.a * opacity));
+    fragColor = gladly_apply_color(vec4(color.rgb, color.a * u_opacity));
   }
 `
 
@@ -881,7 +881,6 @@ class TileLayerType extends LayerType {
       plotCrs,
       source: sourceSpec,
       tessellation = 8,
-      opacity = 1.0,
     } = parameters
     const source = resolveSource(sourceSpec)
     const effectiveTileCrs = source.crs ?? 'EPSG:3857'
@@ -957,7 +956,7 @@ class TileLayerType extends LayerType {
       // uv: Float32Array buffer attribute — shared across all tiles (bbox-independent).
       attributes: { x_pos: xCol, y_pos: yCol, uv: sharedUvs },
       // tileTexture: live fn[] of per-tile image textures, detected as tiled closure.
-      uniforms: { tileTexture: imageTexFns, opacity },
+      uniforms: { tileTexture: imageTexFns, u_opacity: () => parameters.opacity ?? 1.0 },
       domains: {},
       blend: { enable: true, func: { src: 'src alpha', dst: 'one minus src alpha' } },
       parameters,

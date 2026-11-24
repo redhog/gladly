@@ -121,7 +121,6 @@ class BarsLayerType extends LayerType {
     const {
       xData,
       yData,
-      color = "#3380cc",
       orientation = "vertical",
     } = parameters
 
@@ -150,7 +149,7 @@ class BarsLayerType extends LayerType {
       },
       uniforms: {
         u_binHalfWidth: binHalfWidth,
-        u_color: parseCssColor(color),
+        u_color: () => parseCssColor(parameters.color ?? "#3380cc"),
         u_horizontal: orientation === "horizontal" ? 1.0 : 0.0,
       },
       vertexCount: 4,

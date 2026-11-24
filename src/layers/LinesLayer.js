@@ -110,7 +110,7 @@ class LinesLayerType extends ScatterLayerTypeBase {
 
   async _createLayer(regl, parameters, data, plot) {
     const d = Data.wrap(data)
-    const { lineSegmentIdData: lineSegmentIdDataRaw, lineColorMode = "gradient", lineWidth = 1.0 } = parameters
+    const { lineSegmentIdData: lineSegmentIdDataRaw, lineWidth = 1.0 } = parameters
     const lineSegmentIdData = (lineSegmentIdDataRaw == null || lineSegmentIdDataRaw === "none") ? null : lineSegmentIdDataRaw
     const { xData, yData, zData: zDataOrig, vData: vDataOrig, vData2: vData2Orig, fData: fDataOrig } = parameters
     const zData  = (zDataOrig  == null || zDataOrig  === "none") ? null : zDataOrig
@@ -159,7 +159,7 @@ class LinesLayerType extends ScatterLayerTypeBase {
         ...(fData  ? { a_f0:  colF.withOffset('0.0'),  a_f1:  colF.withOffset('1.0')  } : {}),
       },
       uniforms: {
-        u_lineColorMode: lineColorMode === "midpoint" ? 1.0 : 0.0,
+        u_lineColorMode: () => (parameters.lineColorMode ?? "gradient") === "midpoint" ? 1.0 : 0.0,
       },
       domains,
       primitive: "lines",
