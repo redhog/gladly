@@ -95,15 +95,21 @@ table above. `visible` / `tickLabelsVisible` / `titleVisible` are **not** unifor
 rebuilds — they drive SVG axis render + `_layoutMargin`; they are a separate "re-layout, no
 `_initialize`" category, left out of this plan and noted as a later tier.
 
-### The present↔absent rule (one invariant for every carved field)
+### The present↔absent rule (one invariant for every carved *axis* field)
 
-A carved field going **present → absent** means "revert to the default/auto" — for `min`/`max` that
+> **Scope: axis carved fields only.** This invariant governs the `axes.*` fields in the table above. It
+> does **not** apply to layer uniform parameters, which deliberately do the opposite — see
+> [Layer-parameter deltas](#layer-parameter-deltas-depends-on-layer-uniform-fast-pathmd), where present↔absent
+> also fast-paths. The asymmetry is real: an absent axis field means "recompute from data" (needs the
+> layers); an absent layer uniform param means "fall back to the closure's baked default" (free).
+
+A carved axis field going **present → absent** means "revert to the default/auto" — for `min`/`max` that
 is `applyAutoDomainsFromLayers` (needs the layers), for `scale` the QK default, for `colorscale` the
 QK default colorscale, etc. Rather than special-case each default, the carveout uses one safe
-invariant: **an in-place change is allowed for a field only if it is defined → defined** (both old
-and new configs carry it; for `min`/`max`, defined as finite numbers). **Any add/remove of a carved
+invariant: **an in-place change is allowed for an axis field only if it is defined → defined** (both old
+and new configs carry it; for `min`/`max`, defined as finite numbers). **Any add/remove of a carved axis
 field on any axis forces a rebuild.** This is always safe (worst case: an unnecessary rebuild) and
-keeps the classifier uniform across fields. Per-field relaxation (e.g. color/filter `scale`, whose
+keeps the classifier uniform across axis fields. Per-field relaxation (e.g. color/filter `scale`, whose
 value is purely `currentConfig`-derived, is safe even present↔absent) is a later refinement, not part
 of the first cut.
 
@@ -248,15 +254,40 @@ The same dispatch also fast-paths a config change confined to a layer's **unifor
 dependency owns this rule). A diff confined to `layers[i].<type>.<param>` where **every** changed
 `<param>` is a uniform parameter is a `'uniforms'` verdict; anything else about a layer is structural.
 
-**Classification.** Extend strip-and-stringify (above) to also strip, from each layer entry, that
-layer type's uniform parameters before the structural compare. Any layer change *not* confined to
-uniform parameters — a new/removed layer, reordering, a changed `type`/`selection`/column reference, or a
-non-uniform parameter — survives the strip into the remainder → structural → rebuild, exactly as today.
+**The invariant: every uniform parameter is fast-pathed, never reinit.** Any `<param>` in
+`plot.layers[i].uniformParameterNames()` is applied via `plot.layers[i].set(param, value)` — it must
+**never** route to `_initialize()`. This holds for **all three** transitions, not just a value change:
 
-**Application — `_applyLayerParamDeltas(newConfig)`.** For each changed uniform parameter, apply it via
-the dependency's primitive, `this.layers[i].set(param, value)`. That call mutates the `parameters` object
-the layer's uniform closures hold by reference; the next frame re-reads it. No separate registry, no
-`_initialize`.
+| transition | action | result |
+|---|---|---|
+| present → present (value change) | `set(param, newVal)` | closure re-reads the new value next frame |
+| absent → present (added) | `set(param, newVal)` | closure now reads the explicit value |
+| present → absent (removed) | `set(param, undefined)` | closure's `?? default` fires — reverts, no rebuild |
+
+**This is the opposite of the axis `defined → defined` invariant, and deliberately so.** An absent *axis*
+field means "recompute from data" (`applyAutoDomainsFromLayers`, needs the layers) → rebuild. An absent
+*layer uniform param* means "fall back to the closure's baked default" — e.g. `u_pointSize: () =>
+parameters.pointSize ?? 4` renders `4` the instant `pointSize` is `undefined`. So reversion is free and
+`set(param, undefined)` achieves it with no rebuild. Crucially, `uniformParameterNames()` is derived from
+the layer **type's schema + built uniforms**, not from whether the config currently carries the value — so
+a removed param is still listable and still `set()`-able, and the present↔absent add/remove that forces a
+rebuild on the axis side **fast-paths** here.
+
+**Classification.** Extend strip-and-stringify (above) to also strip, from each layer entry, that
+layer type's uniform parameters before the structural compare. Stripping absorbs **add/remove** of a
+uniform param too (present↔absent of a uniform `<param>` leaves the stripped remainder equal → `'uniforms'`,
+not rebuild — matching the invariant). Any layer change *not* confined to uniform parameters — a
+new/removed layer, reordering, a changed `type`/`selection`/column reference, or a non-uniform parameter —
+survives the strip into the remainder → structural → rebuild, exactly as today.
+
+**Application — `_applyLayerParamDeltas(newConfig)`.** For each layer, for **each name in
+`this.layers[i].uniformParameterNames()`** whose value differs between `currentConfig.layers[i][type]` and
+`newConfig.layers[i][type]` — including the case where one side is `undefined` (a present↔absent change) —
+apply it via the dependency's primitive, `this.layers[i].set(name, newConfig…[name])`. A removal passes
+`undefined`, so the closure's `?? default` reverts the uniform; `set()`'s gate still admits the name because
+`uniformParameterNames()` lists it from the schema regardless of the config value. That call mutates the
+`parameters` object the layer's uniform closures hold by reference; the next frame re-reads it. No separate
+registry, no `_initialize`.
 
 **Critical identity constraint — why `currentConfig` is committed differently.** An axis field's live
 source is `axisRegistry`, independent of config object identity, so `_applyUniformDeltas` can apply to the
@@ -289,7 +320,9 @@ This is the single place the two carveouts diverge in *how* they commit `current
    the table (slot vs QK; `setAxisDomain` / `setScaleType`+clamp / `setColorscale` / `setAlphaBlend` /
    `setClamp`; color/filter `scale` and `locked` are no-ops beyond the `currentConfig` commit).
 4. Add `_applyLayerParamDeltas(newConfig)` that diffs `layers[i].<type>` over that type's uniform
-   parameters and applies each via `this.layers[i].set(param, value)`.
+   parameters and applies each via `this.layers[i].set(param, value)` — including present↔absent changes,
+   where a removed param is applied as `set(param, undefined)` so the closure's baked default reverts it
+   (no rebuild; the axis `defined→defined` invariant does **not** apply to layer uniform params).
 5. Add `_commitUniformConfig(newConfig)` that updates `currentConfig` while **preserving layer-entry
    identity** (see the identity constraint) — the one commit path both deltas share.
 6. Add `setColorscale(qk, name)` and `setAlphaBlend(qk, v)` to `AxisRegistry`.
@@ -328,10 +361,11 @@ This is the single place the two carveouts diverge in *how* they commit `current
   `color_scale_type_*` prop flipped with no `setScaleType` call and no `_initialize`.
 - **Structural change still rebuilds:** add a layer, change a `quantity_kind`, change a `colorbar`
   field; assert `_initialize` ran for each.
-- **present→absent falls back to rebuild:** remove `max` from an axis that had one (and separately,
-  remove `colorscale`); assert `_initialize` ran.
-- **absent→present falls back to rebuild:** add a `max` (and separately a `scale`) to an axis that had
-  none; assert rebuild.
+- **present→absent falls back to rebuild (axis fields only):** remove `max` from an axis that had one
+  (and separately, remove `colorscale`); assert `_initialize` ran. (This is the axis `defined→defined`
+  invariant; layer uniform params do **not** rebuild on present↔absent — see the layer-param test below.)
+- **absent→present falls back to rebuild (axis fields only):** add a `max` (and separately a `scale`) to
+  an axis that had none; assert rebuild.
 - **No-op unchanged:** byte-identical config still short-circuits to a plain render, no `_initialize`.
 - **Data change forces rebuild:** a new-but-equal data object (identity differs) rebuilds regardless
   of config.
@@ -344,6 +378,12 @@ This is the single place the two carveouts diverge in *how* they commit `current
 - **Uniform-parameter delta skips rebuild:** change `layers[0].<type>.pointSize` in the config and
   `update({ config })`; assert `_initialize` not called, `this.layers[0].set` was invoked (or the value
   applied), and the next frame renders the new value.
+- **Uniform parameter present→absent fast-paths (no rebuild):** remove `pointSize` from a layer that had
+  it; assert `_initialize` **not** called, `this.layers[0].set('pointSize', undefined)` was invoked, and
+  the next frame renders the closure's baked default. (Opposite of the axis present→absent test above —
+  layer uniform params revert via the closure default, never a rebuild.)
+- **Uniform parameter absent→present fast-paths (no rebuild):** add `pointSize` to a layer that had none;
+  assert `_initialize` **not** called and the next frame renders the new explicit value.
 - **Non-uniform parameter rebuilds:** change a parameter not in `uniformParameterNames()` (a column
   reference / geometry-sizing param); assert `_initialize` ran.
 - **Layer-entry identity preserved:** after a uniform-parameter delta, assert the closure-read parameters
