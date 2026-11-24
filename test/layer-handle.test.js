@@ -241,7 +241,10 @@ describe('LayerHandle (plot.layers)', () => {
     const seen = []
     handle.subscribe(e => seen.push(e))
 
-    await plot.update({ config: spec({ pointSize: 5 }) })
+    // Change a NON-uniform parameter (title) so the update() is a genuine rebuild — a
+    // uniform-only change (e.g. pointSize) now fast-paths and fires 'layerparam' itself
+    // (see partial-update-domain-fast-path), which would add a spurious `seen` entry.
+    await plot.update({ config: spec({ title: 'x' }) })
     await settle(plot)
     assert.strictEqual(plot.layers[0], handle, 'same handle instance after update()')
 

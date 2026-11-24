@@ -259,6 +259,19 @@ export class AxisRegistry {
     entry.clampMax = clampMax
   }
 
+  // In-place colorscale swap (name → entry.colorscale); the GPU picks it up as the
+  // colorscale_* uniform index next frame. No-op if the QK entry does not exist.
+  setColorscale(qk, name) {
+    const entry = this._entries.get(qk)
+    if (entry) entry.colorscale = name
+  }
+
+  // In-place alpha-blend swap (feeds the alpha_blend_* uniform). No-op if absent.
+  setAlphaBlend(qk, v) {
+    const entry = this._entries.get(qk)
+    if (entry) entry.alphaBlend = v
+  }
+
   // [domain[0], domain[1], !clampMin, !clampMax] as a vec4 for the color filter shader.
   getColorFilterRangeUniform(qk) {
     const domain = this.getDomain(qk) ?? [0, 1]

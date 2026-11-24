@@ -49,6 +49,19 @@ plot.update({
 
 `margins` sets the outer pad (px) added once per side by the additive margin model: `visible` on a side that draws an axis, `hidden` on a side with no axis. Both default to `5`. See [Margins](../user-api/Plot.md#margins).
 
+### Partial updates (in-place fast path)
+
+`plot.update({ config })` normally rebuilds the whole plot — a new axis registry, re-run transforms, re-created layers, fresh GPU buffers. It skips that rebuild in two cases:
+
+- **No-op**: the new config is equal (by value) to the current one — only a render is scheduled.
+- **Uniform-only change**: the only differences are fields that reach the GPU purely as a live uniform (or pure metadata read live from the config). These are applied **in place** — no rebuild, just a re-render:
+  - **Axis fields** (per `axes.<slot-or-quantity-kind>`): `min`, `max`, `scale`, `colorscale`, `alpha_blend`, `clamp_min`, `clamp_max`, `locked`. A change is fast-pathed only when the field is **present in both** the old and new config (a `min`/`max` must be a finite number in both); **adding or removing** one of these axis fields means "revert to auto", which needs the data, so it falls back to a full rebuild.
+  - **Layer uniform parameters** — the parameters a layer type exposes as live uniforms (see `plot.layers[i].uniformParameterNames()`, e.g. `pointSize`). Unlike axis fields, these fast-path on **every** transition, including add and remove: removing one reverts to the layer type's baked default, with no rebuild.
+
+Everything else is structural and rebuilds as before: `quantity_kind`, adding/removing/reordering layers, `transforms`, `colorbars`/`colorbar`/`filterbar`, `interactions`, a changed column reference or `selection`, any non-uniform layer parameter, and any axis field not listed above. A **data** change always rebuilds, regardless of the config.
+
+An in-place domain change from a config round-trip does **not** propagate to linked plots (the host config is treated as the source of truth); drive cross-plot linking through [axis links](../user-api/Axis.md) / `PlotGroup`, not by feeding a zoomed config back through `update()`.
+
 ---
 
 ## Layer Specification Format

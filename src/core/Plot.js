@@ -32,6 +32,19 @@ const LINK_THROTTLE_MS      = 150
 const BLOCKED_LAG_THRESHOLD = 30
 const BLOCKED_LAG_ALPHA     = 0.5
 
+// Axis fields that reach the GPU only as a live uniform (or pure metadata read live from
+// currentConfig). A config change confined to these — and to layer uniform parameters —
+// is applied in place, skipping _initialize(). See partial-update-domain-fast-path.md.
+const CARVED_AXIS_FIELDS = ['min', 'max', 'scale', 'colorscale', 'alpha_blend', 'clamp_min', 'clamp_max', 'locked']
+
+// A carved axis field is "defined" iff it carries a usable value: finite number for
+// min/max, present (not undefined) otherwise. An in-place change is allowed only
+// defined→defined; any add/remove forces a rebuild (present↔absent means revert-to-auto,
+// which needs the layers). Layer uniform params are exempt — they revert for free.
+function axisFieldDefined(field, value) {
+  return (field === 'min' || field === 'max') ? Number.isFinite(value) : value !== undefined
+}
+
 function arraysEqual(a, b) {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
@@ -377,6 +390,28 @@ export class Plot extends GlBase {
   }
 
   async _applyUpdate({ config, data } = {}) {
+    // Fast path: a config-only change on a built, current plot (_isReady) that is either a
+    // no-op or confined to uniform-fed axis fields / layer uniform parameters is applied in
+    // place, skipping the full _initialize() rebuild. Gated on _isReady() so set() never
+    // runs against the empty/partial _layers of an in-flight rebuild — see the plan's
+    // "_isReady() gate". Any data change, or any structural diff, falls through to rebuild.
+    const dataChanged = data !== undefined && data !== this._lastRawDataArg
+    if (config !== undefined && !dataChanged && this.currentConfig && this._rawData && this._isReady()) {
+      const decision = this._classifyConfigChange(config)
+      if (decision === 'noop') {
+        // Byte-identical: leave currentConfig (and its layer-entry identities) untouched.
+        this.scheduleRender()
+        return
+      }
+      if (decision === 'uniforms') {
+        this._applyUniformDeltas(config)     // axis fields → axisRegistry (identity-free)
+        this._applyLayerParamDeltas(config)  // layer uniform params → closure-captured objects
+        this._commitUniformConfig(config)    // swap currentConfig, preserving layer-entry identity
+        this.scheduleRender()
+        return
+      }
+    }
+
     if (config !== undefined) this.currentConfig = config
     if (data !== undefined) {
       this._rawData = normalizeData(data)
@@ -399,6 +434,138 @@ export class Plot extends GlBase {
     await this._initialize()
     this._selectionPipeline?.resize(Math.max(1, width), Math.max(1, height))
     this._syncFloats()
+  }
+
+  // ─── Partial-update fast path ───────────────────────────────────────────────
+
+  // Classify a config diff against currentConfig: 'noop' (byte-identical), 'uniforms'
+  // (confined to carved axis fields + layer uniform parameters, applicable in place), or
+  // 'rebuild' (anything structural, or a carved-axis field add/remove). Strip-and-stringify:
+  // remove every carved axis field and every layer uniform parameter from both configs and
+  // compare the remainder for structural equality.
+  _classifyConfigChange(newConfig) {
+    const cur = this.currentConfig
+    if (JSON.stringify(this._stripForStructuralCompare(newConfig)) !==
+        JSON.stringify(this._stripForStructuralCompare(cur))) {
+      return 'rebuild'
+    }
+    if (JSON.stringify(newConfig) === JSON.stringify(cur)) return 'noop'
+    // Structurally identical but not byte-identical: only carved/uniform fields differ.
+    // Carved AXIS fields must be defined→defined (an add/remove reverts-to-auto → rebuild);
+    // layer uniform params are exempt (they revert via the closure default, no rebuild).
+    const curAxes = cur.axes ?? {}, newAxes = newConfig.axes ?? {}
+    for (const slot of new Set([...Object.keys(curAxes), ...Object.keys(newAxes)])) {
+      for (const f of CARVED_AXIS_FIELDS) {
+        const od = axisFieldDefined(f, curAxes[slot]?.[f])
+        const nd = axisFieldDefined(f, newAxes[slot]?.[f])
+        if (od !== nd) return 'rebuild'
+      }
+    }
+    return 'uniforms'
+  }
+
+  // A reduced copy with all carved axis fields and all layer uniform parameters removed, so
+  // JSON.stringify of two such copies compares only the structural remainder. The uniform
+  // parameter list per layer comes from the live built layer (uniformParameterNames); a
+  // layer type or index that differs structurally survives the strip and forces a rebuild.
+  _stripForStructuralCompare(c) {
+    const stripped = {
+      ...c,
+      axes: Object.fromEntries(
+        Object.entries(c.axes ?? {}).map(([k, a]) => {
+          const rest = { ...(a ?? {}) }
+          for (const f of CARVED_AXIS_FIELDS) delete rest[f]
+          return [k, rest]
+        })
+      ),
+    }
+    if (Array.isArray(c.layers)) {
+      stripped.layers = c.layers.map((spec, i) => {
+        const entries = Object.entries(spec ?? {})
+        if (entries.length !== 1) return spec
+        const [typeName, params] = entries[0]
+        const uniformNames = this._layerHandle(i).uniformParameterNames()
+        if (uniformNames.length === 0) return spec
+        const rest = { ...(params ?? {}) }
+        for (const p of uniformNames) delete rest[p]
+        return { [typeName]: rest }
+      })
+    }
+    return stripped
+  }
+
+  // Apply each changed carved axis field in place via the axis registry (identity-free: the
+  // registry is the live source, independent of config object identity). Slot-keyed entries
+  // (AXIS_GEOMETRY) drive spatial actions; QK-keyed entries drive color/filter actions. A
+  // domain delta does NOT propagate to linked plots (the host config is the source of truth,
+  // matching registry.setDomain); color/filter `scale` and `locked` need nothing here (read
+  // live from currentConfig by getScaleTypeFloat / isAxisLocked once committed).
+  _applyUniformDeltas(newConfig) {
+    const reg = this.axisRegistry
+    const curAxes = this.currentConfig?.axes ?? {}
+    const newAxes = newConfig.axes ?? {}
+    for (const key of new Set([...Object.keys(curAxes), ...Object.keys(newAxes)])) {
+      const ov = curAxes[key] ?? {}, nv = newAxes[key] ?? {}
+      const changed = f => !Object.is(ov[f], nv[f])
+      const isSlot = Object.prototype.hasOwnProperty.call(AXIS_GEOMETRY, key)
+      const qk = isSlot ? reg.getQkForSlot(key) : key
+      if (qk == null) continue
+
+      // Shared domain (spatial / color / filter all read entry.domain). setDomain leaves the
+      // clamp flags untouched, so range and clamp never clobber each other on a filter axis.
+      if (changed('min') || changed('max')) {
+        const d = reg.getDomain(qk) ?? this.getAxisDomain(key) ?? [0, 1]
+        const lo = Number.isFinite(nv.min) ? nv.min : d[0]
+        const hi = Number.isFinite(nv.max) ? nv.max : d[1]
+        reg.setDomain(qk, [lo, hi])
+      }
+
+      // Spatial scale swaps the d3 scale object (isLogScale reads it) and reapplies the
+      // log-positivity clamp. Color/filter scale is derived live from currentConfig.
+      if (changed('scale') && isSlot) {
+        reg.setScaleType(key, nv.scale)
+        if (nv.scale === 'log') {
+          const d = reg.getDomain(qk)
+          if (d && d[0] <= 0) reg.setDomain(qk, [Number.MIN_VALUE, d[1]])
+        }
+      }
+
+      if (changed('colorscale'))  reg.setColorscale(qk, nv.colorscale)
+      if (changed('alpha_blend')) reg.setAlphaBlend(qk, nv.alpha_blend)
+
+      if (changed('clamp_min') || changed('clamp_max')) {
+        reg.setClamp(qk,
+          nv.clamp_min !== undefined ? !!nv.clamp_min : reg.getClampMin(qk),
+          nv.clamp_max !== undefined ? !!nv.clamp_max : reg.getClampMax(qk))
+      }
+    }
+  }
+
+  // Apply each changed layer uniform parameter in place via the LayerHandle set() primitive,
+  // which mutates the closure-captured parameters object. Covers present↔absent too: a
+  // removed param is set to undefined so the closure's `?? default` reverts it (no rebuild).
+  _applyLayerParamDeltas(newConfig) {
+    const newLayers = newConfig.layers ?? []
+    for (let i = 0; i < newLayers.length; i++) {
+      const handle = this._layerHandle(i)
+      const entries = Object.entries(newLayers[i] ?? {})
+      const newParams = entries.length === 1 ? entries[0][1] : {}
+      for (const name of handle.uniformParameterNames()) {
+        const oldVal = handle.get(name)
+        const newVal = newParams[name]
+        if (!Object.is(oldVal, newVal)) handle.set(name, newVal)
+      }
+    }
+  }
+
+  // Commit the new config while KEEPING the existing (now-mutated) layer-entry objects, so
+  // the layer uniform closures — and future set() calls — keep targeting the same object
+  // they read. The mutated entries are already value-equal to newConfig's, so axes and every
+  // other field come from newConfig; only layers keeps its identity. See the plan's identity
+  // constraint. (A blanket `currentConfig = newConfig` would silently drop layer-param deltas.)
+  _commitUniformConfig(newConfig) {
+    const layers = this.currentConfig?.layers ?? newConfig.layers
+    this.currentConfig = { ...newConfig, layers }
   }
 
   _validateLinks() {
@@ -428,7 +595,8 @@ export class Plot extends GlBase {
       }
     }
 
-    if (data !== undefined) this._lastRawDataArg = data
+    // NB: do not set _lastRawDataArg here — _applyUpdate's fast path compares the incoming
+    // data against it to detect a data change, and the full rebuild path sets it itself.
 
     const previousConfig = this.currentConfig
     const previousRawData = this._rawData
