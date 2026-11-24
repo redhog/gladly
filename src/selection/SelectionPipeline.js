@@ -40,7 +40,7 @@ export class SelectionPipeline {
 
     // Refresh computed data columns
     for (const node of plot._dataTransformNodes) await node.refreshIfNeeded(plot)
-    for (const layer of plot.layers)
+    for (const layer of plot._layers)
       for (const col of layer._dataColumns ?? []) await col.refresh(plot)
 
     // Clear selection textures
@@ -48,7 +48,7 @@ export class SelectionPipeline {
 
     // Two-pass selection per layer, per tile.
     for (const [layerIdx, selCol] of selectionColumns) {
-      const layer = plot.layers[layerIdx]
+      const layer = plot._layers[layerIdx]
       if (!layer.captureDrawCmd) continue
 
       // Ensure selection tile structure matches current render tile layout.

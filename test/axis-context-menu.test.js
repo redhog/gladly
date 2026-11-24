@@ -299,13 +299,13 @@ describe('The axis menu', () => {
   it('toggling Lock calls setAxisLocked and rebuilds no layers', async () => {
     plot = newPlot(container, { margin: MARGIN })
     await plot.update({ data: makeData(), config: baseConfig() })
-    const layers = plot.layers
+    const layers = plot._layers
     rightPressAt(plot, BOTTOM_STRIP)
     const box = boxOf(menuEl(plot), 'xaxis_bottom', 'locked')
     box.checked = true
     box.dispatchEvent(new Event('change', { bubbles: true }))
     assert.isTrue(plot.isAxisLocked('xaxis_bottom'))
-    assert.strictEqual(plot.layers, layers, 'same layer array — no rebuild')
+    assert.strictEqual(plot._layers, layers, 'same layer array — no rebuild')
   })
 
   it('Reset view calls resetAxes and closes; Reset axis resets one axis', async () => {

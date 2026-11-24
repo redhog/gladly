@@ -108,7 +108,8 @@ Hosted on `MasterCanvas` as `this.fboRegistry`. Maps string names to `FboEntry` 
 ```javascript
 this.regl                // WebGL context (alias → MasterCanvas.regl)
 this._placeholder        // <div> inside container — position measured each frame
-this.layers              // Layer[]
+this._layers             // Layer[] — internal gpu layers, indexed by gpu-layer position
+                         // (public plot.layers is a config-index-keyed LayerHandle proxy)
 this.axisRegistry        // AxisRegistry (handles spatial, color, and filter axes)
 this._renderCallbacks    // Set<function> — called after each _drawSync()
 ```

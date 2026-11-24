@@ -14,6 +14,7 @@ import { computationSchema, buildTransformSchema, getComputedData } from "../com
 import { DataGroup, normalizeData } from "../data/Data.js"
 import { enqueueRegl, compileEnqueuedShaders } from "./ShaderQueue.js"
 import { GlBase } from "./GlBase.js"
+import { LayerHandle } from "./LayerHandle.js"
 import { tdrYield } from "../tdr.js"
 import { globalSelectionRegistry } from "../selection/SelectionRegistry.js"
 import { SelectionPipeline } from "../selection/SelectionPipeline.js"
@@ -250,7 +251,12 @@ export class Plot extends GlBase {
 
     this.currentConfig = null
     this._lastRawDataArg = undefined
-    this.layers = []
+    // Internal array of built gpu Layers, indexed by gpu-layer position (one config
+    // entry may expand to several). The public plot.layers proxy is keyed by config
+    // index instead — see get layers().
+    this._layers = []
+    this._layerHandleCache = new Map()
+    this._layerHandleProxy = null
     this.axisRegistry = null
     this._renderCallbacks = new Set()
     this._zoomEndCallbacks = new Set()
@@ -258,6 +264,7 @@ export class Plot extends GlBase {
     this._noErrorListeners = new Set()
     this._axisLimitListeners = new Set()
     this._axisOptionsListeners = new Set()
+    this._layerParamListeners = new Set()
     this._contextMenuListeners = new Set()
     this._contextMenuOpenListeners = new Set()
     // Set by LassoInteraction when a right press closed a polygon; cleared by
@@ -293,7 +300,7 @@ export class Plot extends GlBase {
   // The live set of 2D colour pairs the layers fuse via colorAxes2d, as "<qkX>__<qkY>" keys.
   _axis2dKeys() {
     const keys = []
-    for (const layer of this.layers) {
+    for (const layer of this._layers) {
       for (const [, [sa, sb]] of Object.entries(layer.colorAxes2d ?? {})) {
         const qkX = layer.colorAxes[sa]
         const qkY = layer.colorAxes[sb]
@@ -332,6 +339,41 @@ export class Plot extends GlBase {
       })
     }
     return this._axis2dProxy
+  }
+
+  /**
+   * A stable, array-like proxy of LayerHandle objects keyed by config layer index
+   * (plot.layers[0], plot.layers.length, for..of, [...plot.layers]). Each handle maps
+   * 1:1 to a config.layers entry regardless of how many gpu Layers it expands into, and
+   * survives update() (cached), so subscriptions persist across rebuilds. Read-only:
+   * array methods (.map/.filter) are not provided — spread first. Out-of-range and
+   * non-integer keys return undefined.
+   *
+   * NB: this is config-index keyed, unlike the internal gpu-layer array this._layers.
+   */
+  get layers() {
+    if (!this._layerHandleProxy) {
+      const plot = this
+      this._layerHandleProxy = new Proxy(this._layerHandleCache, {
+        get: (cache, key) => {
+          const count = plot.currentConfig?.layers?.length ?? 0
+          if (key === 'length') return count
+          if (key === Symbol.iterator) {
+            return function* () { for (let i = 0; i < count; i++) yield plot._layerHandle(i) }
+          }
+          if (typeof key === 'symbol') return undefined     // guard: Number(symbol) throws
+          const i = Number(key)
+          if (!Number.isInteger(i) || i < 0 || i >= count) return undefined
+          return plot._layerHandle(i)
+        },
+      })
+    }
+    return this._layerHandleProxy
+  }
+
+  _layerHandle(i) {
+    if (!this._layerHandleCache.has(i)) this._layerHandleCache.set(i, new LayerHandle(this, i))
+    return this._layerHandleCache.get(i)
   }
 
   async _applyUpdate({ config, data } = {}) {
@@ -516,20 +558,20 @@ export class Plot extends GlBase {
     const { layers = [], colorbars = [], transforms = [], interactions = {} } = this.currentConfig
 
     // Unregister selection columns from previous layer set
-    for (const layer of this.layers) {
+    for (const layer of this._layers) {
       if (layer.selectionName) {
         globalSelectionRegistry.unregister(this._lastRawDataArg, layer.selectionName, this)
       }
     }
 
     // Destroy GPU buffers owned by the previous layer set before rebuilding.
-    for (const layer of this.layers) {
+    for (const layer of this._layers) {
       for (const buf of Object.values(layer._bufferProps ?? {})) {
         if (buf && typeof buf.destroy === 'function') buf.destroy()
       }
     }
 
-    this.layers = []
+    this._layers = []
     this._dataTransformNodes = []
 
     if (this._rawData != null) {
@@ -737,7 +779,7 @@ export class Plot extends GlBase {
     }
 
     this._failedLayers = new Set()
-    for (const layer of this.layers) {
+    for (const layer of this._layers) {
       for (const col of layer._dataColumns ?? []) {
         try {
           await col.refresh(this)
@@ -814,7 +856,7 @@ export class Plot extends GlBase {
     const failedLayers = this._failedLayers ?? new Set()
 
     // Build layer props (viewport included) once.
-    const layerPropsList = this.layers.map((layer, i) => {
+    const layerPropsList = this._layers.map((layer, i) => {
       const layerViewport = this._is3D ? fullViewport : viewport
       const layerMvp      = this._is3D ? axisMvp : cameraMvp
       const props = this._buildLayerProps(layer, i, { viewport: layerViewport, mvp: layerMvp })
@@ -845,8 +887,8 @@ export class Plot extends GlBase {
     // Single clear + draw over the whole offscreen (sized to this plot).
     this.regl.clear({ color: [1, 1, 1, 1], depth: 1 })
 
-    for (let i = 0; i < this.layers.length; i++) {
-      const layer = this.layers[i]
+    for (let i = 0; i < this._layers.length; i++) {
+      const layer = this._layers[i]
       if (!failedLayers.has(layer)) {
         try {
           layer.draw(layerPropsList[i])
@@ -1134,6 +1176,8 @@ export class Plot extends GlBase {
     this._axisMenu?.destroy()
     this._axisMenu = null
     this._axisOptionsListeners.clear()
+    this._layerParamListeners.clear()
+    for (const handle of this._layerHandleCache.values()) handle._listeners.clear()
     this._contextMenuListeners.clear()
     this._contextMenuOpenListeners.clear()
 
@@ -1220,7 +1264,7 @@ export class Plot extends GlBase {
         if (this._initEpoch !== epoch) return
         await tdrYield()
         if (this._initEpoch !== epoch) return
-        this.layers.push(layer)
+        this._layers.push(layer)
       }
     }
     if (this._initEpoch !== epoch) return
@@ -1383,7 +1427,7 @@ export class Plot extends GlBase {
   }
 
   _setDomains(axesOverrides) {
-    this.axisRegistry.applyAutoDomainsFromLayers(this.layers, axesOverrides)
+    this.axisRegistry.applyAutoDomainsFromLayers(this._layers, axesOverrides)
   }
 
   _getScaleTypeFloat(quantityKind) {
@@ -1418,6 +1462,14 @@ export class Plot extends GlBase {
   _emitAxisOptions(event) {
     for (const cb of this._axisOptionsListeners) {
       try { cb(event) } catch (e) { console.error('[gladly] Error in axisoptions listener:', e) }
+    }
+  }
+
+  // Tell 'layerparam' listeners that a layer uniform parameter was written in place
+  // (LayerHandle.set). event = { type:'layerparam', layer: configIndex, param, value }.
+  _emitLayerParam(event) {
+    for (const cb of this._layerParamListeners) {
+      try { cb(event) } catch (e) { console.error('[gladly] Error in layerparam listener:', e) }
     }
   }
 
@@ -1507,6 +1559,10 @@ export class Plot extends GlBase {
       this._axisOptionsListeners.add(callback)
       return { remove: () => this._axisOptionsListeners.delete(callback) }
     }
+    if (eventType === 'layerparam') {
+      this._layerParamListeners.add(callback)
+      return { remove: () => this._layerParamListeners.delete(callback) }
+    }
     // 'contextmenu' is synthetic: a right press+release gladly did not use (see
     // ZoomController / _emitContextMenu), not the raw DOM event. cb(e, coords, region).
     if (eventType === 'contextmenu') {
@@ -1534,7 +1590,7 @@ export class Plot extends GlBase {
   }
 
   async pick(x, y) {
-    if (!this.regl || !this.layers.length) return null
+    if (!this.regl || !this._layers.length) return null
 
     // Ensure dimensions are current before picking.
     const rect = this._canvas.getBoundingClientRect()
@@ -1556,7 +1612,7 @@ export class Plot extends GlBase {
     for (const node of this._dataTransformNodes) {
       await node.refreshIfNeeded(this)
     }
-    for (const layer of this.layers) {
+    for (const layer of this._layers) {
       for (const col of layer._dataColumns ?? []) await col.refresh(this)
     }
 
@@ -1584,8 +1640,8 @@ export class Plot extends GlBase {
     try {
       this.regl({ framebuffer: fbo })(() => {
         this.regl.clear({ color: [0, 0, 0, 0], depth: 1 })
-        for (let i = 0; i < this.layers.length; i++) {
-          const layer = this.layers[i]
+        for (let i = 0; i < this._layers.length; i++) {
+          const layer = this._layers[i]
           const props = this._buildLayerProps(layer, i, { pickMode: 1.0, viewport: layerViewport, mvp: layerMvp })
           layer.draw(props)
         }
@@ -1600,7 +1656,7 @@ export class Plot extends GlBase {
         } else {
           const layerIndex = pixels[0] - 1
           const globalId = (pixels[1] << 16) | (pixels[2] << 8) | pixels[3]
-          const layer = this.layers[layerIndex]
+          const layer = this._layers[layerIndex]
           const offsets = layer._tilePickOffsets ?? [0]
           let tile = 0
           for (let t = offsets.length - 1; t >= 0; t--) {
@@ -1636,11 +1692,11 @@ export class Plot extends GlBase {
   }
 
   async selectLasso(vertices) {
-    if (!this.regl || !this.layers.length || !this._lastRawDataArg) return
+    if (!this.regl || !this._layers.length || !this._lastRawDataArg) return
 
     const selectionColumns = new Map()
-    for (let i = 0; i < this.layers.length; i++) {
-      const layer = this.layers[i]
+    for (let i = 0; i < this._layers.length; i++) {
+      const layer = this._layers[i]
       if (layer.selectionName && layer.selectionColumn) {
         selectionColumns.set(i, layer.selectionColumn)
       }
@@ -1654,7 +1710,7 @@ export class Plot extends GlBase {
     await this._selectionPipeline.runLasso(vertices, selectionColumns)
 
     const notified = new Set()
-    for (const layer of this.layers) {
+    for (const layer of this._layers) {
       if (layer.selectionName && layer.selectionColumn && !notified.has(layer.selectionName)) {
         notified.add(layer.selectionName)
         this._getSelection(layer.selectionName)._readbackAndNotify()

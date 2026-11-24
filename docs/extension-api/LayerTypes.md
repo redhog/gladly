@@ -846,6 +846,66 @@ is defensive only.
 
 ---
 
+## Live uniform parameters (`x-uniform`)
+
+A parameter is **live-tunable** — settable in place via [`plot.layers[i].set(name, value)`](../user-api/LayerHandle.md)
+with no rebuild — when its backing uniform is **closure-form**, i.e. a function that reads the
+parameter off the captured `parameters` object:
+
+```javascript
+createLayer(regl, parameters) {
+  return [{
+    attributes: { … },
+    // closure-form: re-read every frame, captures `parameters` by reference
+    uniforms: { u_pointSize: () => parameters.pointSize ?? 4 },
+  }]
+}
+```
+
+regl re-evaluates closure uniforms every draw, so mutating `parameters.pointSize` in place is picked
+up on the next frame with no `_initialize()`. A uniform baked as a **constant**
+(`u_color: parseCssColor(parameters.color)`) is compiled into the draw command and will **not**
+change when the parameter changes.
+
+A `LayerHandle` treats a parameter as a uniform parameter when **either**:
+
+1. **Convention (zero author syntax).** A closure-form uniform named `u_<param>` exists and `<param>`
+   is a property of the layer type's schema. This is why `pointSize` on the built-in `points` layer is
+   live out of the box — `u_pointSize: () => parameters.pointSize ?? 4` plus a `pointSize` schema
+   property.
+2. **Flag.** The schema property carries `x-uniform: true`:
+
+   ```javascript
+   schema: () => ({
+     type: "object",
+     properties: {
+       opacity: { type: "number", default: 1, "x-uniform": true },
+     },
+   })
+   ```
+
+Use the **flag** whenever convention cannot recover the mapping — the uniform is renamed, transformed,
+or computed (`u_horizontal` from `orientation`, `u_color` from `color`), so the `u_<param> ⇄ <param>`
+naming does not hold.
+
+> **The flag grants listability, not liveness.** Flagging a parameter is a *promise by the author*
+> that (a) the named parameter really does drive that uniform, **and** (b) the uniform has been written
+> in closure form reading that parameter. Flagging a parameter whose uniform is still a baked constant
+> produces a silently-stale control: the handle lists and accepts `set()`, but the render never
+> changes. Convention verifies closure-form and assumes the mapping; the flag verifies nothing and
+> promises both — so the bar for adding `x-uniform` is high, and it is reviewed per parameter.
+
+To make a currently-constant parameter live, rewrite its uniform as a closure **and** flag it:
+
+```javascript
+// before: baked constant — not live
+uniforms: { u_color: parseCssColor(parameters.color ?? "#000") }
+// after: closure-form — live, and flag `color` x-uniform in the schema
+uniforms: { u_color: () => parseCssColor(parameters.color ?? "#000") }
+```
+
+---
+
 ## API Reference
 
 ### `LayerType` Constructor

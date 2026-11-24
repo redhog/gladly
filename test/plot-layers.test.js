@@ -128,7 +128,7 @@ describe('Plot layers', () => {
       assert.include(message, "Layer 'lines' (index 1) skipped")
       assert.include(message, "'yaxis_left' has quantity kind 'test_y'")
     }
-    assert.deepEqual(plot.layers.map(l => l.configLayerIndex), [0, 2])
+    assert.deepEqual(plot._layers.map(l => l.configLayerIndex), [0, 2])
     assert.deepEqual(plot.axes.yaxis_left.getDomain(), [0, 1])
     const pixels = await drawPixels(plot)
     assert.isAbove(countAtMiddle(plot, pixels, isLine), plot.plotWidth / 2, 'the later line still draws')
