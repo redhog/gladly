@@ -23,11 +23,20 @@ re-upload, no shader recompile. The shader *source* baked at compile time depend
 **structure** (which columns are bound; which color/filter axes *exist*), never on these values.
 
 This plan adds a third case to the update path: when the only differences between the old and new
-config are **uniform-fed axis fields**, apply them in place via the registry (or just by swapping
-`currentConfig`) and skip the rebuild. A companion plan,
-[`layer-uniform-fast-path.md`](layer-uniform-fast-path.md), extends the same dispatch to
-**layer-type parameters** that are themselves only uniforms (e.g. `pointSize`); this plan covers the
-built-in axis fields, which already flow through a live source.
+config are **uniform-fed fields** — built-in **axis** fields (covered directly here, since they already
+flow through the live `axisRegistry`) and **layer parameters** that are uniform-only (e.g. `pointSize`) —
+apply them in place and skip the rebuild.
+
+> **Dependency — this plan requires [`layer-uniform-fast-path.md`](layer-uniform-fast-path.md) and is
+> implemented after it.** That plan delivers the standalone, low-level layer-parameter API: the per-layer
+> handle (`plot.layers[i]`), the `uniformParameterNames()` carveout (convention `u_X`↔`X` closure, or an
+> `x-uniform` flag), and the in-place `set(param, value)` applier — plus the `this.layers` → `this._layers`
+> rename. It does **no** `update()` diffing.
+>
+> **All `plot.update()` handling lives here**, for both axis fields and layer parameters: the single
+> dispatch classifies a config diff and applies it, calling the dependency's `set()` primitive to apply a
+> layer-parameter delta. The two plans do not overlap — the dependency is the primitive, this plan is the
+> `update()` policy that drives it.
 
 ---
 
@@ -140,8 +149,9 @@ The existing short-circuit lives in `update()` (`src/core/Plot.js:283-288`), but
 calls `_applyUpdate` directly (`src/core/PlotGroup.js:85`), bypassing it — so group updates already
 always rebuild. Put the classification at the **top of `_applyUpdate`** (`src/core/Plot.js:239`), so
 both direct `update()` and `PlotGroup.update` benefit, and so the no-op and in-place fast paths are
-decided in one place before `currentConfig` is overwritten. This is also the single dispatch point
-the companion layer-uniform plan hooks into.
+decided in one place before `currentConfig` is overwritten. This single dispatch point classifies and
+applies **both** axis-field and layer-parameter deltas (the latter via the dependency's `set()` primitive
+— see [Layer-parameter deltas](#layer-parameter-deltas-depends-on-layer-uniform-fast-pathmd)).
 
 Sketch:
 ```js
@@ -150,7 +160,12 @@ async _applyUpdate({ config, data } = {}) {
   if (config !== undefined && !dataChanged && this.currentConfig && this._rawData) {
     const decision = this._classifyConfigChange(config)   // 'noop' | 'uniforms' | 'rebuild'
     if (decision === 'noop')     { this.currentConfig = config; this.scheduleRender(); return }
-    if (decision === 'uniforms') { this._applyUniformDeltas(config); this.currentConfig = config; this.scheduleRender(); return }
+    if (decision === 'uniforms') {
+      this._applyUniformDeltas(config)        // axis fields → axisRegistry (safe to swap currentConfig)
+      this._applyLayerParamDeltas(config)     // layer params → closure-captured objects via set() (identity-preserving)
+      this._commitUniformConfig(config)       // swap currentConfig, preserving layer-entry identity (see below)
+      this.scheduleRender(); return
+    }
   }
   // ... existing full-rebuild body unchanged ...
 }
@@ -184,18 +199,62 @@ async _applyUpdate({ config, data } = {}) {
 
 ---
 
+## Layer-parameter deltas (depends on `layer-uniform-fast-path.md`)
+
+The same dispatch also fast-paths a config change confined to a layer's **uniform parameters** — the set
+`plot.layers[i].uniformParameterNames()` returns (convention `u_X`↔`X` closure, or `x-uniform` flag; the
+dependency owns this rule). A diff confined to `layers[i].<type>.<param>` where **every** changed
+`<param>` is a uniform parameter is a `'uniforms'` verdict; anything else about a layer is structural.
+
+**Classification.** Extend strip-and-stringify (above) to also strip, from each layer entry, that
+layer type's uniform parameters before the structural compare. Any layer change *not* confined to
+uniform parameters — a new/removed layer, reordering, a changed `type`/`selection`/column reference, or a
+non-uniform parameter — survives the strip into the remainder → structural → rebuild, exactly as today.
+
+**Application — `_applyLayerParamDeltas(newConfig)`.** For each changed uniform parameter, apply it via
+the dependency's primitive, `this.layers[i].set(param, value)`. That call mutates the `parameters` object
+the layer's uniform closures hold by reference; the next frame re-reads it. No separate registry, no
+`_initialize`.
+
+**Critical identity constraint — why `currentConfig` is committed differently.** An axis field's live
+source is `axisRegistry`, independent of config object identity, so `_applyUniformDeltas` can apply to the
+registry and the whole `currentConfig` can then be replaced freely. A **layer parameter's live source is
+the closure-captured `parameters` object** — specifically `currentConfig.layers[i][type]` as it stood at
+the last `_initialize`. Therefore:
+
+- The delta must be written **into that object** (which is what `set()` does — it targets
+  `currentConfig.layers[i][type]` *before* any swap).
+- The commit must **preserve the identity of the layer entries**. A blanket `this.currentConfig = newConfig`
+  would repoint `currentConfig.layers` at `newConfig`'s fresh parameter objects, which the closures do
+  **not** read — leaving the closures on the old, now-orphaned objects and silently dropping the change.
+
+So `_commitUniformConfig(newConfig)` updates `currentConfig` while keeping the existing (now-mutated) layer
+entries — they already equal `newConfig`'s layer entries by value, so the two configs are value-equal and
+the closure-read object stays the live one. Axis fields may be swapped freely; **layer entries may not.**
+This is the single place the two carveouts diverge in *how* they commit `currentConfig`.
+
+---
+
 ## Implementation steps
 
-1. Add `_classifyConfigChange(newConfig)` → `'noop' | 'uniforms' | 'rebuild'` using strip-and-stringify
-   over `CARVED_AXIS_FIELDS`, plus the defined→defined invariant check per changed carved field.
-2. Add `_applyUniformDeltas(newConfig)` that diffs `axes[*]` over the carved fields and dispatches per
+1. **(Dependency first.)** Land [`layer-uniform-fast-path.md`](layer-uniform-fast-path.md) — it provides
+   `plot.layers[i]`, `uniformParameterNames()`, `set(param, value)`, and the `this.layers` → `this._layers`
+   rename this plan's dispatch relies on.
+2. Add `_classifyConfigChange(newConfig)` → `'noop' | 'uniforms' | 'rebuild'` using strip-and-stringify
+   over `CARVED_AXIS_FIELDS` **and** each layer type's uniform parameters, plus the defined→defined
+   invariant per changed carved axis field.
+3. Add `_applyUniformDeltas(newConfig)` that diffs `axes[*]` over the carved fields and dispatches per
    the table (slot vs QK; `setAxisDomain` / `setScaleType`+clamp / `setColorscale` / `setAlphaBlend` /
-   `setClamp`; color/filter `scale` and `locked` are no-ops beyond the `currentConfig` swap).
-3. Add `setColorscale(qk, name)` and `setAlphaBlend(qk, v)` to `AxisRegistry`.
-4. Hook both at the top of `_applyUpdate` (`src/core/Plot.js:239`), before sizing / `_initialize`.
-5. Leave `update()`'s existing equality short-circuit in place (or thin it to defer to
+   `setClamp`; color/filter `scale` and `locked` are no-ops beyond the `currentConfig` commit).
+4. Add `_applyLayerParamDeltas(newConfig)` that diffs `layers[i].<type>` over that type's uniform
+   parameters and applies each via `this.layers[i].set(param, value)`.
+5. Add `_commitUniformConfig(newConfig)` that updates `currentConfig` while **preserving layer-entry
+   identity** (see the identity constraint) — the one commit path both deltas share.
+6. Add `setColorscale(qk, name)` and `setAlphaBlend(qk, v)` to `AxisRegistry`.
+7. Hook the dispatch at the top of `_applyUpdate` (`src/core/Plot.js:239`), before sizing / `_initialize`.
+8. Leave `update()`'s existing equality short-circuit in place (or thin it to defer to
    `_classifyConfigChange`).
-6. No change to `_initialize`'s rebuild body.
+9. No change to `_initialize`'s rebuild body.
 
 ---
 
@@ -225,6 +284,17 @@ async _applyUpdate({ config, data } = {}) {
 - **Zoom round-trip does not rebuild:** simulate the host pattern — zoom (writes `currentConfig.axes`
   via `setAxisDomain`), read `getConfig()`, feed it back through `update({ config })`; assert no
   `_initialize`.
+- **Uniform-parameter delta skips rebuild:** change `layers[0].<type>.pointSize` in the config and
+  `update({ config })`; assert `_initialize` not called, `this.layers[0].set` was invoked (or the value
+  applied), and the next frame renders the new value.
+- **Non-uniform parameter rebuilds:** change a parameter not in `uniformParameterNames()` (a column
+  reference / geometry-sizing param); assert `_initialize` ran.
+- **Layer-entry identity preserved:** after a uniform-parameter delta, assert the closure-read parameters
+  object is the same identity as `currentConfig.layers[0][type]` (not `newConfig`'s object), and the
+  rendered value is the new one — guarding the identity constraint.
+- **Mixed axis + layer-param delta:** change a carved axis field and a uniform parameter in one update;
+  assert a single in-place apply, no `_initialize`.
+- **Add/remove/reorder layer still rebuilds.**
 
 Update `docs/configuration/PlotConfiguration.md` to document that `update()` applies the uniform-fed
 axis fields (`min`, `max`, `scale`, `colorscale`, `alpha_blend`, `clamp_min`, `clamp_max`, `locked`)
@@ -238,8 +308,14 @@ in place (no rebuild), while any other config change rebuilds.
   produces stale renders. Mitigation: every field in the table was traced to a `regl.prop` uniform in
   `_buildLayerProps` and a non-`_initialize` applier; the defined→defined invariant keeps the one
   genuinely rebuild-requiring transition (present↔absent / auto-revert) on the safe path. Widen
-  further (e.g. `visible` as a re-layout tier, or layer parameters via the companion plan) only one
-  verified field at a time.
+  further (e.g. `visible` as a re-layout tier) only one verified field at a time.
+- **Layer-parameter carveout correctness.** A parameter wrongly reported by `uniformParameterNames()`
+  (mis-`x-uniform`-flagged, or a convention match whose closure actually drives geometry) would apply as
+  a uniform and leave stale buffers — a silently wrong render. That risk is owned by the dependency's
+  declaration rules; this plan only trusts its carveout and otherwise rebuilds.
+- **Layer-entry identity.** Committing `currentConfig` by blanket-swapping the layer entries (instead of
+  the identity-preserving commit) would silently drop every layer-parameter delta. Covered by the
+  identity-preserved test.
 - **`getConfig()` round-trip fidelity.** The host must feed back a config whose non-carved fields are
   stable; float-formatting / key-order differences in the *stripped* portion will (correctly) force a
   rebuild. This is a host-app memoization concern, documented, not fixed here.

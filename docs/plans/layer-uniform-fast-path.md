@@ -91,8 +91,14 @@ get layers() {
   if (!this._layerHandleProxy) {
     this._layerHandleProxy = new Proxy(this._layerHandleCache, {
       get: (cache, key) => {
+        const count = this.currentConfig?.layers?.length ?? 0
+        if (key === 'length') return count
+        if (key === Symbol.iterator) {
+          return function* () { for (let i = 0; i < count; i++) yield this.layers[i] }.bind(this)
+        }
+        if (typeof key === 'symbol') return undefined     // guard: Number(symbol) throws
         const i = Number(key)
-        if (!Number.isInteger(i) || i < 0) return undefined
+        if (!Number.isInteger(i) || i < 0 || i >= count) return undefined
         if (!cache.has(i)) cache.set(i, new LayerHandle(this, i))
         return cache.get(i)
       },
@@ -102,6 +108,16 @@ get layers() {
 }
 ```
 
+- **Indexable and iterable, like an array (read-only).** `plot.layers.length` returns the config layer
+  count (from `currentConfig.layers`), and `Symbol.iterator` yields one handle per config entry, so
+  `for (const layer of plot.layers)`, `[...plot.layers]`, and `Array.from(plot.layers)` all work.
+  Out-of-range and non-integer keys return `undefined` (the `i >= count` bound also stops iteration
+  from re-entering past the end), and the `typeof key === 'symbol'` guard keeps non-iterator symbol
+  lookups — `Symbol.toPrimitive`, inspection hooks — from reaching `Number(key)`, which throws on a
+  symbol. Array *methods* (`.map`/`.filter`) are deliberately **not** provided; spread first
+  (`[...plot.layers].map(...)`). This is a richer collection protocol than `plot.axes` (keyed-only, no
+  length/iteration), justified because layers have a natural integer ordering and count where axes do
+  not.
 - Keyed by **config index** (`plot.layers[0]`), not a name — layers have no canonical identity, and one
   config entry maps 1:1 to the handle regardless of how many gpu `Layer`s it expands into.
 - The handle is **stable across `update()`** (cached, like `Axis`), so subscriptions survive rebuilds;
@@ -282,7 +298,9 @@ reviewed per parameter.
 1. `Plot`/`GlBase`: rename internal `this.layers` → `this._layers`; update all internal iterations
    (`Plot.js` render/auto-domain/picking/selection) **and** the external array reads in
    `SelectionPipeline.js:43`/`:51` (the latter keeps using gpu-layer indexing against `plot._layers`).
-2. Add `get layers()` proxy over a `_layerHandleCache` (mirror `get axes()`), keyed by config index.
+2. Add `get layers()` proxy over a `_layerHandleCache` (mirror `get axes()`), keyed by config index,
+   with array-like `length` (from `currentConfig.layers`) and a `Symbol.iterator` that yields one handle
+   per config entry; guard symbol keys and bound integer keys to the layer count.
 3. Add `LayerHandle` (plain object): `get`, `set` (gated), `uniformParameterNames`, `uniformSchema`,
    `schema`, `getConfig`, `setConfig`, `subscribe`/`unsubscribe` (per-name + ALL).
 4. `Plot`: add `'layerparam'` to `on()` and `_emitLayerParam` + `_layerParamListeners`.
@@ -315,6 +333,10 @@ reviewed per parameter.
   a flagged param appears; `uniformSchema` contains only those properties with `required` pruned.
 - **Events:** `subscribe(cb)` fires on any param set; `subscribe("pointSize", cb)` fires only for that
   param; `plot.on('layerparam', cb)` receives `{ layer, param, value }`; `unsubscribe` stops delivery.
+- **Collection protocol:** `plot.layers.length` equals `currentConfig.layers.length` and tracks it
+  across `update()`; `for (const l of plot.layers)` and `[...plot.layers]` yield exactly one handle per
+  config entry in index order; an out-of-range index and a non-iterator symbol key both return
+  `undefined` (no throw).
 - **Handle stability:** the same handle instance is returned across `update()`; a subscription survives
   a rebuild.
 - **Config stays in sync:** after `set`, `plot.getConfig().layers[i]` reflects the new value, and a
