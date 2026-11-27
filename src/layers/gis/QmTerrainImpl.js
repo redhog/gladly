@@ -349,7 +349,7 @@ export class QmTerrainImpl extends LayerType {
       xAxis,
       xAxisQuantityKind: crsToQkX(effectivePlotCrs),
       yAxis,
-      yAxisQuantityKind: 'distance_meters_y',
+      yAxisQuantityKind: 'elevation_m',
       zAxis,
       zAxisQuantityKind: crsToQkY(effectivePlotCrs),
       colorAxisQuantityKinds:   {},

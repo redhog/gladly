@@ -1,8 +1,14 @@
 import { LayerType } from '../../core/LayerType.js'
 import { registerLayerType } from '../../core/LayerTypeRegistry.js'
+import { registerAxisQuantityKind } from '../../axes/AxisQuantityKindRegistry.js'
 import { resolveSource } from './TileLayer.js'
 import { ImageTerrainImpl } from './ImageTerrainImpl.js'
 import { QmTerrainImpl } from './QmTerrainImpl.js'
+
+// A terrain's vertical (y) axis carries ground elevation in metres (see
+// resolveAxisConfig in both impls). Register the quantity kind with a human label so
+// the axis title renders as "Elevation (m)" rather than the raw kind string.
+registerAxisQuantityKind('elevation_m', { label: 'Elevation (m)', scale: 'linear' })
 
 // ─── TerrainTileLayerType ─────────────────────────────────────────────────────
 // Thin shell registered as 'terrain'. Dispatches to ImageTerrainImpl (RGB-encoded
