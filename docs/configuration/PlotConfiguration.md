@@ -320,7 +320,19 @@ plot.update({
 })
 ```
 
-Layers draw in the order they are listed, so where two flat layers overlap the later one is on top. The depth test stays on for every plot; each flat layer (one with no `zAxis` — points, lines, bars, fills) gets a tiny per-draw-order nudge along the depth axis so later layers win the test and stack on top. This holds in both 2D and 3D, so even coplanar flat layers placed in a 3D plot keep their config-order stacking. Genuine 3D layers (those with a `zAxis`) get no nudge and keep true depth occlusion.
+Layers draw in the order they are listed, so where two flat layers overlap the later one is on top. The depth test stays on for every plot. Each flat sublayer (one with no `zAxis` — points, lines, bars, fills) owns a tiny contiguous **depth slice** `[i·step, (i+1)·step]` of depth-axis offset assigned from its global draw index: a later sublayer gets a larger offset toward the camera, so it wins the depth test and stacks on top. The layer stays projected on its own plane (true camera depth, including plane tilt in 3D) — the slice is only a sub-pixel offset from that position, never a relocation. This holds in both 2D and 3D, so even coplanar flat layers placed in a 3D plot keep their config-order stacking. Genuine 3D layers (those with a `zAxis`) get slice `[0, 0]` — zero offset — and keep true full-range depth occlusion.
+
+Two reserved keys on any layer spec control compositing per layer:
+
+- **`depthMask`** (boolean, default `true`) — whether the layer writes to the depth buffer. Set it `false` on a translucent overlay that should blend over what is behind it without occluding later layers.
+- **`blend`** (regl blend config, or omitted) — a full regl blend passthrough. By default colour layers blend with straight src-alpha over and non-colour layers don't blend; supply `blend` to override, e.g. additive `{ func: { src: 'one', dst: 'one' } }`.
+
+```js
+{ layers: [
+  { points: { xData: 'a', yData: 'b' } },
+  { someFill: { /* … */, depthMask: false, blend: { func: { src: 'one', dst: 'one' } } } },
+] }
+```
 
 All layers on one axis must have the same quantity kind. A layer whose quantity kind differs from the one an earlier layer put on that axis is skipped and reported through the plot's `error` event (see `plot.on('error', callback)`); the other layers still draw.
 

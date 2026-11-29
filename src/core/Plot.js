@@ -27,10 +27,10 @@ import { TICK_BAND_PX } from "../axes/Axis.js"
 // title bands) does not apply to axes drawn in model space.
 const MARGIN_3D = 60
 
-// NDC-z nudge per draw-order index for flat (non-3D) layers. Well above 24-bit depth
-// quantization (~6e-8) yet tiny enough that thousands of layers fit the depth range and
-// a flat layer can only win against real 3D geometry within 1e-4 NDC of its plane.
-const DEPTH_BIAS_STEP = 1e-4
+// NDC-z offset per draw-order index for flat (non-3D) sublayers; also the width of each
+// sublayer's slice. Well above 24-bit depth quantization (~1.2e-7) yet tiny enough that a
+// flat layer can only win against real 3D geometry within this NDC of its plane.
+const DEPTH_SLICE_STEP = 1e-4
 
 // Throttle linked-plot renders when the source plot's "blocked lag" is high.
 const LINK_THROTTLE_MS      = 150
@@ -1125,10 +1125,16 @@ export class Plot extends GlBase {
       yScaleType: yIsLog ? 1.0 : 0.0,
       zScaleType: zIsLog ? 1.0 : 0.0,
       u_is3D:    this._is3D ? 1.0 : 0.0,
-      depthEnable: this._is3D,
       // Pick draws packed integer ids; blending would corrupt them, so force it off.
       blendEnable: pickMode > 0.5 ? false : true,
-      u_depthBias: layer.zAxis == null ? layerIdx * DEPTH_BIAS_STEP : 0,
+      // Flat sublayer i owns offset band [i·step, (i+1)·step]; at the default dz=0 it sits at
+      // i·step. Genuine 3D layers get [0,0] → zero offset → true full-range depth.
+      u_depthSlice: layer.zAxis == null
+        ? [layerIdx * DEPTH_SLICE_STEP, (layerIdx + 1) * DEPTH_SLICE_STEP]
+        : [0, 0],
+      // Pick writes depth (mirroring how it forces blendEnable off) so hit-testing resolves to
+      // the frontmost sublayer — matching what is drawn on top.
+      depthMask: pickMode > 0.5 ? true : layer.depthMask,
       u_mvp:     resolvedMvp,
       viewport:  resolvedViewport,
       count: layer.vertexCount
@@ -1379,6 +1385,26 @@ export class Plot extends GlBase {
         continue
       }
 
+      // Reserved compositing keys on the layer spec. They are READ off `parameters`, never
+      // stripped into a copy: the layer uniform fast path (LayerHandle.set) mutates this exact
+      // parameters object in place, and every sublayer's uniform closures capture it — passing a
+      // copy to createLayer would break that identity (see the partial-update fast path). The
+      // keys are harmless to the layer factory (it only reads the params it knows), and they are
+      // not uniform parameters, so a change to either forces a normal rebuild.
+      const blendOverride     = parameters.blend
+      const depthMaskOverride = parameters.depthMask
+      // Warn only when an override is actually used (keeps schema() off the common path): if the
+      // layer type also declares one of these keys in its schema, the names collide.
+      if (blendOverride !== undefined || depthMaskOverride !== undefined) {
+        const schemaProps = layerType.schema?.(data)?.properties ?? {}
+        if (schemaProps.blend !== undefined || schemaProps.depthMask !== undefined) {
+          console.warn(
+            `[gladly] Layer type '${layerTypeName}' declares a reserved compositing key ` +
+            `('blend' or 'depthMask') in its schema — this collides with the layer-spec override.`
+          )
+        }
+      }
+
       const ac = layerType.resolveAxisConfig(parameters, data)
       const axesConfig = this.currentConfig?.axes ?? {}
 
@@ -1418,6 +1444,10 @@ export class Plot extends GlBase {
       }
       if (this._initEpoch !== epoch) return
       for (const layer of gpuLayers) {
+        // Per-config-layer compositing overrides take precedence over the layer type's defaults.
+        if (blendOverride !== undefined)     layer.blend = blendOverride
+        if (depthMaskOverride !== undefined) layer.depthMask = depthMaskOverride
+
         // A gpu-layer (sublayer) may carry its own `selection`: a name to join, or 'none' to
         // opt out. When absent it inherits the config layer's parameters.selection (which may
         // itself be null). A sublayer may thus register a selection the config layer does not

@@ -291,7 +291,7 @@ export class LayerType {
       zScaleType: regl.prop("zScaleType"),
       u_is3D:     regl.prop("u_is3D"),
       u_mvp:      regl.prop("u_mvp"),
-      u_depthBias: regl.prop("u_depthBias"),
+      u_depthSlice: regl.prop("u_depthSlice"),
       u_pickingMode:    regl.prop('u_pickingMode'),
       u_pickLayerIndex: regl.prop('u_pickLayerIndex'),
       ...layer.uniforms,
@@ -462,25 +462,33 @@ export class LayerType {
 
     const clipFragDiscard = `if (u_is3D > 0.5 && (v_clip_pos.x < 0.0 || v_clip_pos.x > 1.0 || v_clip_pos.y < 0.0 || v_clip_pos.y > 1.0 || v_clip_pos.z < 0.0 || v_clip_pos.z > 1.0)) discard;`
 
+    const hasColor = Object.keys(layer.colorAxes).length > 0
+                  || Object.keys(layer.colorAxes2d).length > 0
+    const blendCfg = layer.blend
+      ?? (hasColor
+           ? { func: { srcRGB: 'src alpha', dstRGB: 'one minus src alpha', srcAlpha: 0, dstAlpha: 1 } }
+           : null)
+
     const drawConfig = {
       vert: injectPickIdAssignment(injectInto(vertSrc, [spatialGlsl, filterGlsl, filterHelpers, colorFilterGlsl, colorFilterHelpers, columnHelpers, pickVertDecls, selectionVertDecls])),
       frag: injectIntoMainStart(injectInto(fragSrc, [buildApplyColorGlsl(), buildClipFragGlsl(), colorGlsl, colorHelpers, color2dHelpers, filterGlsl, filterHelpers, ndFragHelpers]), clipFragDiscard),
       attributes,
       uniforms,
       viewport: regl.prop("viewport"),
-      // Depth test always on (regl default: enabled, func `less`, mask true). Flat layers
-      // get a per-draw-order NDC-z bias (u_depthBias, applied in plot_pos) so later ones
-      // win the depth test and stack on top, in both 2D and 3D. Genuine 3D layers get no
-      // bias and keep true depth occlusion.
+      // Depth test always on; flat sublayers get a per-draw-order NDC-z offset slice
+      // (u_depthSlice, applied in plot_pos) so later ones win the depth test and stack on top,
+      // in both 2D and 3D. Genuine 3D layers get slice [0,0] and keep true depth occlusion.
+      // The write mask is per-layer overridable so a translucent overlay can leave depth alone.
+      depth: { enable: true, func: 'less', mask: regl.prop("depthMask") },
       primitive: layer.primitive,
       lineWidth: layer.lineWidth,
       count: regl.prop("count"),
       // blendEnable is a prop so picking can force it off: the pick pass writes integer
       // ids packed into RGBA, and src-alpha blending (alpha = low id byte) would scale
       // those bytes away, destroying the id. Defaults to true for the visible render.
-      ...(Object.keys(layer.colorAxes).length > 0 || Object.keys(layer.colorAxes2d).length > 0
-        ? { blend: { enable: regl.prop("blendEnable"), func: { srcRGB: 'src alpha', dstRGB: 'one minus src alpha', srcAlpha: 0, dstAlpha: 1 } } }
-        : layer.blend ? { blend: { ...layer.blend, enable: regl.prop("blendEnable") } } : {})
+      // Color layers blend by default; non-color layers don't — unless the layer supplies
+      // its own `layer.blend` (full regl blend config passthrough).
+      ...(blendCfg ? { blend: { ...blendCfg, enable: regl.prop("blendEnable") } } : {})
     }
 
     if (layer.instanceCount !== null) {
@@ -551,6 +559,7 @@ export class LayerType {
       instanceCount: gpuConfig.instanceCount ?? null,
       attributeDivisors: gpuConfig.attributeDivisors ?? {},
       blend: gpuConfig.blend ?? null,
+      depthMask: gpuConfig.depthMask ?? true,
       xAxis: axisConfig.xAxis,
       yAxis: axisConfig.yAxis,
       zAxis: axisConfig.zAxis,

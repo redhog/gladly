@@ -1044,6 +1044,20 @@ out float v_pickId;   // passed to fragment shader; automatically assigned in ma
 float normalize_axis(float v, vec2 domain, float scaleType)
 // Maps v from data-space to [0, 1], handling both linear and log scales.
 
+vec4 plot_pos(vec2 pos)
+vec4 plot_pos(vec2 pos, float dz)
+// Projects a data-space (x, y) to clip space, applying the axis scales, the MVP, and this
+// sublayer's depth slice. Use the one-arg form for ordinary flat content.
+// The two-arg form supplies an intra-slice ordering depth dz ∈ [0, 1] (a channel separate
+// from spatial position): dz = 0 sits at the sublayer's base offset, dz = 1 at the near edge
+// of its slice (toward the camera). Feed a per-vertex dz to order / self-occlude a flat
+// layer's own content within its slice without ever touching a neighbouring sublayer.
+// (Do NOT push an ordering value through the y/z coordinate — that would move the layer off
+// its plane; dz is the dedicated channel for it.)
+
+vec4 plot_pos_3d(vec3 pos)
+// Projects a data-space (x, y, z) to clip space for genuine 3D layers (those with a zAxis).
+
 // Always injected into fragment shader:
 in float v_pickId;
 
@@ -1147,9 +1161,9 @@ Each element in the array:
   },
 
   // Optional: regl blend configuration for this draw call.
-  // When null or omitted, blending is disabled (the default for opaque layers).
-  // When provided, passed directly to regl as the blend config.
-  // Use separate srcAlpha/dstAlpha to avoid writing into the canvas alpha channel:
+  // When null or omitted, blending is disabled for non-colour layers and src-alpha-over for
+  // colour layers (those with a colour axis). When provided, passed directly to regl as the
+  // blend config. Use separate srcAlpha/dstAlpha to avoid writing into the canvas alpha channel:
   blend: {
     enable: true,
     func: {
@@ -1159,8 +1173,15 @@ Each element in the array:
       dstAlpha: 1,                     // alpha channel: preserve framebuffer alpha unchanged
     },
   },
+
+  // Optional: whether this draw writes to the depth buffer. Default true. Set false on a
+  // translucent overlay that should blend over what is behind it without occluding later
+  // sublayers. The depth *test* stays on either way — only the write mask is affected.
+  depthMask: true,
 }
 ```
+
+Both `blend` and `depthMask` are also exposed as **reserved keys on the layer spec** (`{ myLayer: { …, blend, depthMask } }`), which override whatever the layer type sets in `gpuConfig`. They are read off the spec and applied to the built layer; a layer type should not declare `blend` or `depthMask` as its own schema properties (the plot warns if one does). See [Configuring Plots](../configuration/PlotConfiguration.md).
 
 Values in `attributes` are normally `Float32Array`. They may also be **computed attribute expressions** — single-key objects `{ computationName: params }` that the framework resolves into a GPU-sampled texture or injected GLSL expression. See [Computed Attributes](Computations.md) for the full API and built-in computations.
 

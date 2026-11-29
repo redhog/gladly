@@ -1,5 +1,10 @@
 # Plan: Layer Draw Order via Per-Layer Depth Bias
 
+> **Superseded by [layer-depth-slice-compositing.md](layer-depth-slice-compositing.md).** Its
+> scalar `u_depthBias` shipped on the `layers-draw-in-order` branch and was then generalised
+> into per-sublayer depth **slices** (`u_depthSlice`) plus per-layer `blend` / `depthMask`
+> controls. Kept for history.
+
 ## Overview
 
 The `layers-draw-in-order` branch makes 2D layers stack in config order (later layer on
