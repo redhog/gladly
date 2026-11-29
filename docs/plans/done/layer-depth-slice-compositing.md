@@ -48,7 +48,7 @@ it opts in. If those consumer layers live outside this repo (e.g. the YmerFlow f
 |---|---|
 | Positioning | **Unchanged** — a flat layer stays projected on the plane its x/y axis slots define, with true camera depth (incl. plane tilt). The slice is a tiny **offset** from that position, never an absolute relocation. |
 | What the slice does | A sublayer's intrinsic ordering depth `dz ∈ [0,1]` (0 = the sublayer's own base offset; default 0 for plain flat content) is remapped into its offset band `[near_off, far_off]` and subtracted from the true depth — bounded so internal content self-occludes without touching the neighbouring sublayer. |
-| Compositing API | **Full regl `blend` passthrough + explicit `depthMask`** per layer. |
+| Compositing API | **Layer type's decision** via `gpuConfig.blend` (full regl passthrough) + `gpuConfig.depthMask`. No plot-spec override. |
 | Scope | **Unify 2D and 3D flat layers** on slices. Genuine 3D layers (`zAxis != null`) get slice `[0,0]` → zero offset → true full-range depth, untouched. |
 | Allocation | **Flat per-sublayer**: sublayer `i` owns `[i·step, (i+1)·step]`, in global draw order — "from its z offset to the next layer's z offset". |
 
@@ -215,7 +215,7 @@ Custom draw commands stay correct: `TileLayer` delegates to this method then ove
 
 ---
 
-## Part 3: Plot — compute slices + apply overrides
+## Part 3: Plot — compute slices + depth mask
 
 ### `src/core/Plot.js`
 
@@ -249,41 +249,13 @@ Custom draw commands stay correct: `TileLayer` delegates to this method then ove
 
 ---
 
-## Part 4: Per-config-layer compositing override
+## Part 4: Compositing is the layer type's decision
 
-Layer *types* set defaults via `gpuConfig.blend` / `gpuConfig.depthMask`. A plot author can
-override per layer entry via two **reserved keys** on the layer spec parameters, matching the
-agreed API shape:
-
-```js
-{ points: { xData: 'a', yData: 'b', depthMask: false } }
-{ someFill: { …, blend: { func: { src: 'one', dst: 'one' } } } }
-```
-
-### `src/core/Plot.js` — `_processLayers`
-
-- Before calling `layerType.createLayer`, pull the reserved keys out of `parameters` so they
-  are not forwarded to the layer type (avoids schema-validation rejection and name clashes):
-
-  ```js
-  const { blend: blendOverride, depthMask: depthMaskOverride, ...layerParams } = parameters
-  ```
-
-  Use `layerParams` for `resolveAxisConfig` and `createLayer`.
-
-- After each sublayer is created, apply the overrides:
-
-  ```js
-  if (blendOverride !== undefined)     layer.blend = blendOverride
-  if (depthMaskOverride !== undefined) layer.depthMask = depthMaskOverride
-  ```
-
-- Add a one-line guard: if a layer type's schema already declares a `blend` or `depthMask`
-  property, warn (reserved-name collision). Low risk — verify none do today with
-  `grep -rn "depthMask\|'blend'" src/layers`.
-
-(Reserved keys are a deliberate, documented part of the layer-spec surface, like `selection`
-already is.)
+> **Removed as implemented.** An earlier draft of this plan added per-spec `blend` / `depthMask`
+> *override* keys the framework pulled off the layer spec. That was cut: a layer type decides how
+> it renders. Compositing is set only through `gpuConfig.blend` / `gpuConfig.depthMask` (Part 2),
+> which flow onto the built `Layer`; there is no plot-spec override and no reserved-key handling
+> in `_processLayers`.
 
 ---
 
@@ -299,13 +271,16 @@ be rewritten:
 - **Defaults**: assert `depthMask === true` by default and that `u_depthBias` / `depthEnable`
   are no longer present.
 - **Genuine 3D**: a layer with a `zAxis` gets `u_depthSlice === [0, 0]`.
-- **Compositing override**: build a layer with `{ depthMask: false }` and assert the built
-  props carry `depthMask: false`; with `{ blend: {...} }` assert `layer.blend` is the override.
-- **Pixel occlusion** (reuse `drawPixels`/`countAtMiddle`): two overlapping fills —
+- **Type-set compositing**: a layer type whose `gpuConfig` sets `depthMask: false` and a `blend`
+  config → assert the built `Layer` and its props carry them; the pick pass forces `depthMask`
+  back to `true`.
+- **Pixel occlusion** (reuse `drawPixels`/`countAtMiddle`): two overlapping fills (each a
+  *distinct* layer type — identical vert+frag would share one compiled command and bake the
+  first layer's uniforms into both draws) —
   - later fill opaque (`depthMask: true`, no blend) → covers the earlier fill where they
     overlap;
-  - later fill translucent (alpha < 1, `depthMask: false`, src-alpha blend) → blends to a mix
-    colour over the earlier fill.
+  - a translucent-overlay layer type (`blend` + `depthMask: false` in its gpuConfig) → blends to
+    a mix colour over the earlier fill.
 - Keep the existing "line over fill" and "quantity-kind clash skip" tests (still valid — the
   default `dz = 0` reproduces the merged ordering).
 
@@ -315,9 +290,8 @@ be rewritten:
 
 - `docs/configuration/PlotConfiguration.md` — rewrite the "Layers draw in the order they are
   listed…" paragraph: always-on depth test, per-sublayer offset slices (later on top, in 2D
-  and 3D, positioning on the layer's plane unchanged), and the `blend` / `depthMask` controls.
-- `docs/configuration/BuiltInLayerTypes.md` — note the `blend` / `depthMask` reserved keys and
-  their defaults where compositing is relevant (e.g. the tile / overlay notes).
+  and 3D, positioning on the layer's plane unchanged), and note that `blend` / `depthMask` are a
+  layer-type (gpuConfig) choice.
 - `docs/extension-api/LayerTypes.md` — document `gpuConfig.blend` / `gpuConfig.depthMask`
   defaults, and the `plot_pos(vec2 pos, float dz)` overload: a layer supplies an intra-slice
   ordering depth `dz ∈ [0,1]` (separate from spatial position) to order / occlude its own

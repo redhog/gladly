@@ -1385,26 +1385,6 @@ export class Plot extends GlBase {
         continue
       }
 
-      // Reserved compositing keys on the layer spec. They are READ off `parameters`, never
-      // stripped into a copy: the layer uniform fast path (LayerHandle.set) mutates this exact
-      // parameters object in place, and every sublayer's uniform closures capture it — passing a
-      // copy to createLayer would break that identity (see the partial-update fast path). The
-      // keys are harmless to the layer factory (it only reads the params it knows), and they are
-      // not uniform parameters, so a change to either forces a normal rebuild.
-      const blendOverride     = parameters.blend
-      const depthMaskOverride = parameters.depthMask
-      // Warn only when an override is actually used (keeps schema() off the common path): if the
-      // layer type also declares one of these keys in its schema, the names collide.
-      if (blendOverride !== undefined || depthMaskOverride !== undefined) {
-        const schemaProps = layerType.schema?.(data)?.properties ?? {}
-        if (schemaProps.blend !== undefined || schemaProps.depthMask !== undefined) {
-          console.warn(
-            `[gladly] Layer type '${layerTypeName}' declares a reserved compositing key ` +
-            `('blend' or 'depthMask') in its schema — this collides with the layer-spec override.`
-          )
-        }
-      }
-
       const ac = layerType.resolveAxisConfig(parameters, data)
       const axesConfig = this.currentConfig?.axes ?? {}
 
@@ -1444,10 +1424,6 @@ export class Plot extends GlBase {
       }
       if (this._initEpoch !== epoch) return
       for (const layer of gpuLayers) {
-        // Per-config-layer compositing overrides take precedence over the layer type's defaults.
-        if (blendOverride !== undefined)     layer.blend = blendOverride
-        if (depthMaskOverride !== undefined) layer.depthMask = depthMaskOverride
-
         // A gpu-layer (sublayer) may carry its own `selection`: a name to join, or 'none' to
         // opt out. When absent it inherits the config layer's parameters.selection (which may
         // itself be null). A sublayer may thus register a selection the config layer does not

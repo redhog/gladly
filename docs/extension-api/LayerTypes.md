@@ -1181,7 +1181,7 @@ Each element in the array:
 }
 ```
 
-Both `blend` and `depthMask` are also exposed as **reserved keys on the layer spec** (`{ myLayer: { …, blend, depthMask } }`), which override whatever the layer type sets in `gpuConfig`. They are read off the spec and applied to the built layer; a layer type should not declare `blend` or `depthMask` as its own schema properties (the plot warns if one does). See [Configuring Plots](../configuration/PlotConfiguration.md).
+Compositing is the layer type's call: `blend` and `depthMask` are set here in `gpuConfig`, not overridden from the plot spec.
 
 Values in `attributes` are normally `Float32Array`. They may also be **computed attribute expressions** — single-key objects `{ computationName: params }` that the framework resolves into a GPU-sampled texture or injected GLSL expression. See [Computed Attributes](Computations.md) for the full API and built-in computations.
 

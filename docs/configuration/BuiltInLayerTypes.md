@@ -4,8 +4,6 @@ Gladly includes several built-in layer types for common visualization tasks. Eac
 
 For writing custom layer types see [Writing Layer Types](../extension-api/LayerTypes.md).
 
-Every layer spec also accepts two reserved compositing keys regardless of type: **`depthMask`** (boolean, default `true` — set `false` so a translucent overlay blends without occluding later layers) and **`blend`** (a regl blend config; colour layers blend src-alpha-over by default, non-colour layers don't). See [Layer order and compositing](PlotConfiguration.md). The `tile` underlay opts out of depth entirely, so these keys have no effect on it.
-
 ---
 
 ## points

@@ -63,7 +63,8 @@ void main() { fragColor = gladly_apply_color(vec4(0.0, 0.0, 1.0, 1.0)); }`,
 // layers with identical source would share one compiled command that bakes the FIRST layer's
 // static uniforms into BOTH draws — the later fill would then silently render the earlier fill's
 // colour and the occlusion test would be meaningless. Distinct frag text → distinct commands.
-function registerFill(name, rgba) {
+// gpuConfig may carry `blend` / `depthMask` — the layer type's own compositing choice.
+function registerFill(name, rgba, gpu = {}) {
   registerLayerType(name, new LayerType({
     name,
     xAxis: 'xaxis_bottom', xAxisQuantityKind: 'test_x',
@@ -84,11 +85,16 @@ void main() { fragColor = gladly_apply_color(vec4(${rgba.join(', ')})); }`,
       domains: { test_x: [0, 1], test_y: [0, 1] },
       primitive: 'triangle strip',
       vertexCount: 4,
+      ...gpu,
     }],
   }))
 }
-registerFill('test_fill_green',   [0, 1, 0, 1])    // opaque green
-registerFill('test_fill_green_t', [0, 1, 0, 0.5])  // translucent green
+registerFill('test_fill_green', [0, 1, 0, 1])    // opaque green
+// A translucent-overlay layer type: it decides its own src-alpha blend and leaves depth alone.
+registerFill('test_fill_green_t', [0, 1, 0, 0.5], {
+  blend: { func: { srcRGB: 'src alpha', dstRGB: 'one minus src alpha', srcAlpha: 1, dstAlpha: 1 } },
+  depthMask: false,
+})
 
 // A horizontal line across the middle of the fill. zb has no quantity kind of its own.
 function makeData() {
@@ -217,22 +223,23 @@ describe('Plot layers', () => {
     assert.deepEqual(props[idx3d].u_depthSlice, [0, 0])
   })
 
-  it('per-layer compositing overrides land on the built props and layer', async () => {
-    const blendOverride = { func: { src: 'one', dst: 'one' } }
+  it("a layer type's gpuConfig blend/depthMask flow to the built layer and props", async () => {
     await plot.update({
       data: makeData(),
       config: { layers: [
-        { test_fill: { depthMask: false } },
-        { test_fill: { blend: blendOverride } },
+        { test_fill: {} },           // no blend, writes depth (defaults)
+        { test_fill_green_t: {} },   // the type sets blend + depthMask:false in its gpuConfig
       ] },
     })
     assert.lengthOf(plot._layers, 2)
-    assert.strictEqual(plot._layers[0].depthMask, false, 'depthMask override applied')
-    assert.deepEqual(plot._layers[1].blend, blendOverride, 'blend override applied')
+    assert.strictEqual(plot._layers[0].depthMask, true, 'default depthMask is true')
+    assert.isNull(plot._layers[0].blend, 'default blend is null')
+    assert.strictEqual(plot._layers[1].depthMask, false, "the type's depthMask:false is carried")
+    assert.isObject(plot._layers[1].blend, "the type's blend config is carried")
     const props = plot._layers.map((layer, i) => plot._buildLayerProps(layer, i))
-    assert.strictEqual(props[0].depthMask, false, 'built props carry depthMask: false')
+    assert.strictEqual(props[1].depthMask, false, 'built props carry depthMask: false')
     // Pick pass forces depthMask back on so the frontmost sublayer wins hit-testing.
-    assert.strictEqual(plot._buildLayerProps(plot._layers[0], 0, { pickMode: 1.0 }).depthMask, true)
+    assert.strictEqual(plot._buildLayerProps(plot._layers[1], 1, { pickMode: 1.0 }).depthMask, true)
   })
 
   it('an opaque later fill occludes the earlier fill where they overlap', async () => {
@@ -250,12 +257,11 @@ describe('Plot layers', () => {
   })
 
   it('a translucent later fill with depthMask:false blends over the earlier fill', async () => {
-    const srcAlpha = { func: { srcRGB: 'src alpha', dstRGB: 'one minus src alpha', srcAlpha: 1, dstAlpha: 1 } }
     await plot.update({
       data: makeData(),
       config: { layers: [
-        { test_fill: {} },                                                   // red base
-        { test_fill_green_t: { blend: srcAlpha, depthMask: false } },         // translucent green over it
+        { test_fill: {} },           // red base
+        { test_fill_green_t: {} },   // the type blends src-alpha over and leaves depth alone
       ] },
     })
     const pixels = await drawPixels(plot)
