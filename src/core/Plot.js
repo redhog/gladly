@@ -810,7 +810,11 @@ export class Plot extends GlBase {
         const selectionNames = [...new Set(
           layers.flatMap(layerSpec => Object.values(layerSpec).map(cfg => cfg.selection).filter(s => s && s !== 'none'))
         )]
-        lassoSpecs = selectionNames.map(selection => ({ selection, trigger: 'shift' }))
+        // A sublayer returned by createLayer may introduce a selection name no config layer
+        // declares. selectLasso is global (name-agnostic), so a single interaction suffices to
+        // drive every registered selection; ensure at least one exists when lasso is on but no
+        // config layer named a selection, else a sublayer-only selection could never be triggered.
+        lassoSpecs = (selectionNames.length ? selectionNames : [undefined]).map(selection => ({ selection, trigger: 'shift' }))
       } else {
         lassoSpecs = interactions.lasso
       }
@@ -1408,7 +1412,12 @@ export class Plot extends GlBase {
       }
       if (this._initEpoch !== epoch) return
       for (const layer of gpuLayers) {
-        const selectionName = (parameters.selection && parameters.selection !== 'none') ? parameters.selection : null
+        // A gpu-layer (sublayer) may carry its own `selection`: a name to join, or 'none' to
+        // opt out. When absent it inherits the config layer's parameters.selection (which may
+        // itself be null). A sublayer may thus register a selection the config layer does not
+        // declare, or a different one.
+        const sel = (layer.selection !== undefined) ? layer.selection : parameters.selection
+        const selectionName = (sel && sel !== 'none') ? sel : null
         if (selectionName && this._lastRawDataArg != null) {
           const N = layer.instanceCount ?? layer.vertexCount ?? 0
           const selCol = globalSelectionRegistry.register(

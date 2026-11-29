@@ -695,6 +695,56 @@ const rectLayerType = new LayerType({
 
 ---
 
+## Selection (opting a sublayer in or out)
+
+A `createLayer` factory may return **several** gpu-layers ("sublayers") for one config-layer
+spec. By default every sublayer joins the selection named by the config layer's
+`parameters.selection`. A returned gpu-layer object may override this with its own optional
+`selection` field:
+
+| `layer.selection` | meaning |
+| --- | --- |
+| **absent / `undefined`** | inherit `parameters.selection` (which may itself be absent → no selection) |
+| **`'none'`** | opt out — this sublayer is never registered, never contributes to a lasso mask, never read back |
+| **a string name** | join the selection of that name — including a name **no config layer declares** |
+
+The per-sublayer `selection` **wins** over `parameters.selection` when present.
+
+**Why it exists.** A layer type that draws a decoration (e.g. a marker) as an extra sublayer
+alongside its data would otherwise drag that decoration into the data's selection, so a lasso
+returns a mask longer than the data. Giving the decoration `selection: 'none'` keeps the
+selection mask exactly the length of the data.
+
+```javascript
+createLayer: function(regl, parameters, data, plot) {
+  const d = Data.wrap(data)
+  const vertexCount = d.getData(parameters.xData)?.array.length ?? 0
+  return [
+    // Data sublayer: no `selection` field → inherits parameters.selection.
+    {
+      attributes: { x: parameters.xData, y: parameters.yData },
+      vertexCount,
+    },
+    // Decoration sublayer: opts out, so it never appears in any selection mask.
+    {
+      attributes: { x: new Float32Array([parameters.markerX]), y: new Float32Array([parameters.markerY]) },
+      vertexCount: 1,
+      selection: 'none',
+    },
+  ]
+}
+```
+
+**Introducing a new selection name.** A sublayer may name a selection no config layer mentions
+(or a different one). `plot.selectLasso()` is global and name-agnostic — it sweeps every
+registered sublayer and reads back every distinct name — so a single active lasso interaction
+drives such a selection. The one caveat: the config's `interactions.lasso === true` auto-setup
+uses the **default** trigger/mode (`shift`, `lasso`) for a sublayer-introduced name; giving it
+its own trigger or mode still requires declaring that name in a config layer's
+`parameters.selection`.
+
+---
+
 ## Picking Support
 
 GPU picking lets the application identify which layer and data point is under the mouse cursor. The framework handles the mechanics automatically — layer authors only need to follow one rule: **always assign `fragColor` through `gladly_apply_color()`**.
