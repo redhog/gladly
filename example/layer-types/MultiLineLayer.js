@@ -143,7 +143,7 @@ export const multiLineLayerType = new LayerType({
         },
         domains: { line_index: [idx, idx] },
         primitive: "lines",
-        lineWidth: 2,
+        lineWidth: 1,
         vertexCount: 2,
         instanceCount: nSegs,
       }

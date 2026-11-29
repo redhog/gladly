@@ -1,5 +1,5 @@
 export class Layer {
-  constructor({ type, attributes, uniforms, domains = {}, lineWidth = 1, primitive = "points", xAxis = "xaxis_bottom", yAxis = "yaxis_left", zAxis = null, xAxisQuantityKind, yAxisQuantityKind, zAxisQuantityKind, colorAxes = {}, colorAxes2d = {}, filterAxes = {}, vertexCount = null, instanceCount = null, attributeDivisors = {}, blend = null, depthMask = true }) {
+  constructor({ type, attributes, uniforms, domains = {}, lineWidth = 1, primitive = "points", xAxis = "xaxis_bottom", yAxis = "yaxis_left", zAxis = null, xAxisQuantityKind, yAxisQuantityKind, zAxisQuantityKind, colorAxes = {}, colorAxes2d = {}, filterAxes = {}, vertexCount = null, instanceCount = null, attributeDivisors = {}, blend = null, depthMask = true, selection = undefined }) {
     // Validate that all attributes are non-null/undefined
     // (Float32Array, regl textures, numbers, and expression objects are all valid)
     for (const [key, value] of Object.entries(attributes)) {
@@ -56,5 +56,8 @@ export class Layer {
     this.attributeDivisors = attributeDivisors
     this.blend = blend
     this.depthMask = depthMask
+    // Optional per-sublayer selection override: a selection name to join, or 'none' to opt out.
+    // When undefined, the sublayer inherits the config layer's parameters.selection (see Plot.js).
+    this.selection = selection
   }
 }

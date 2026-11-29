@@ -271,6 +271,9 @@ function attachPickHandler(plot) {
 attachPickHandler(plot1)
 attachPickHandler(plot2)
 
+// Test hook: expose the linked plots so e2e drivers can inspect selection state.
+window.__tab1 = { plot1, plot2, group }
+
 createEditor(plot1Config)
 
 function switchToPlot(plotId) {

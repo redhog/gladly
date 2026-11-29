@@ -560,6 +560,7 @@ export class LayerType {
       attributeDivisors: gpuConfig.attributeDivisors ?? {},
       blend: gpuConfig.blend ?? null,
       depthMask: gpuConfig.depthMask ?? true,
+      selection: gpuConfig.selection,
       xAxis: axisConfig.xAxis,
       yAxis: axisConfig.yAxis,
       zAxis: axisConfig.zAxis,
