@@ -27,6 +27,11 @@ import { TICK_BAND_PX } from "../axes/Axis.js"
 // title bands) does not apply to axes drawn in model space.
 const MARGIN_3D = 60
 
+// NDC-z nudge per draw-order index for flat (non-3D) layers. Well above 24-bit depth
+// quantization (~6e-8) yet tiny enough that thousands of layers fit the depth range and
+// a flat layer can only win against real 3D geometry within 1e-4 NDC of its plane.
+const DEPTH_BIAS_STEP = 1e-4
+
 // Throttle linked-plot renders when the source plot's "blocked lag" is high.
 const LINK_THROTTLE_MS      = 150
 const BLOCKED_LAG_THRESHOLD = 30
@@ -1123,6 +1128,7 @@ export class Plot extends GlBase {
       depthEnable: this._is3D,
       // Pick draws packed integer ids; blending would corrupt them, so force it off.
       blendEnable: pickMode > 0.5 ? false : true,
+      u_depthBias: layer.zAxis == null ? layerIdx * DEPTH_BIAS_STEP : 0,
       u_mvp:     resolvedMvp,
       viewport:  resolvedViewport,
       count: layer.vertexCount
