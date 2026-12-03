@@ -167,6 +167,18 @@ export class LayerType {
     return { dataIndex: primitive.index }
   }
 
+  /**
+   * The plain CSS color this layer draws in, reported so the axes it is drawn against
+   * can take it (an axis takes the color when every layer on it reports the same one).
+   * Default: null, a layer with no single color (e.g. colored through a colorscale).
+   * A layer type overrides it with an `axisColor` function in its config or a method.
+   * @param {object} parameters  the layer's config parameters
+   * @returns {string|null}      a CSS color, or null
+   */
+  axisColor(parameters) {
+    return null
+  }
+
   async createDrawCommand(regl, layer, plot) {
     // --- Resolve attributes ---
     let vertSrc = this.vert
@@ -523,6 +535,11 @@ export class LayerType {
       colorAxisQuantityKinds: { ...this.colorAxisQuantityKinds },
       colorAxis2dQuantityKinds: { ...this.colorAxis2dQuantityKinds },
       filterAxisQuantityKinds: { ...this.filterAxisQuantityKinds },
+      // The link group each spatial axis of this layer asks for (see PlotGroup's
+      // autoLink); null asks for none, and the axis links by its quantity kind.
+      xAxisLinkGroup: null,
+      yAxisLinkGroup: null,
+      zAxisLinkGroup: null,
     }
 
     if (this._getAxisConfig) {
@@ -536,6 +553,9 @@ export class LayerType {
       if (dynamic.colorAxisQuantityKinds !== undefined)   resolved.colorAxisQuantityKinds = dynamic.colorAxisQuantityKinds
       if (dynamic.colorAxis2dQuantityKinds !== undefined) resolved.colorAxis2dQuantityKinds = dynamic.colorAxis2dQuantityKinds
       if (dynamic.filterAxisQuantityKinds !== undefined)  resolved.filterAxisQuantityKinds = dynamic.filterAxisQuantityKinds
+      if (dynamic.xAxisLinkGroup !== undefined)           resolved.xAxisLinkGroup = dynamic.xAxisLinkGroup
+      if (dynamic.yAxisLinkGroup !== undefined)           resolved.yAxisLinkGroup = dynamic.yAxisLinkGroup
+      if (dynamic.zAxisLinkGroup !== undefined)           resolved.zAxisLinkGroup = dynamic.zAxisLinkGroup
     }
 
     return resolved

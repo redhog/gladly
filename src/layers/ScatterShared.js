@@ -42,6 +42,14 @@ export class ScatterLayerTypeBase extends LayerType {
     }
   }
 
+  // A layer with no color data (vData / vData2) draws in its plain `color` and reports
+  // it for its axes; one colored through a colorscale reports none.
+  axisColor(parameters) {
+    const { vData, vData2, color } = parameters
+    const colorscaled = [vData, vData2].some(v => v != null && v !== "none")
+    return colorscaled ? null : (color ?? null)
+  }
+
   _commonSchemaProperties(data) {
     return {
       xData: EXPRESSION_REF,
@@ -50,6 +58,12 @@ export class ScatterLayerTypeBase extends LayerType {
       vData: EXPRESSION_REF_OPT,
       vData2: EXPRESSION_REF_OPT,
       fData: EXPRESSION_REF_OPT,
+      color: {
+        type: "string",
+        format: "color",
+        "x-format": "color",
+        description: "Plain CSS color, used when there is no vData / vData2 (black when unset). The layer's axes take it when every layer on them has the same color.",
+      },
       xAxis: {
         type: "string",
         enum: X_AXES,

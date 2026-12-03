@@ -135,8 +135,47 @@ Each accepts:
 | `tickLabelsVisible` | boolean | `false` hides the numeric tick labels only (the line, ticks and title stay). Default `true` |
 | `titleVisible` | boolean | `false` hides the axis title only (the line, ticks and tick labels stay). Default `true` |
 | `locked` | boolean | `true` locks the axis range (see [Range lock](#range-lock)). Default `false` |
+| `color` | string | CSS color of the axis line, tick marks, tick labels and title (see [Axis color](#axis-color)). Without it the axis takes the color of its layers, else black |
+| `link` | string or boolean | The axis's link group in a [`PlotGroup`](../user-api/PlotGroup.md) with `autoLink` (see [Link groups](#link-groups)). A string joins that group, `false` links the axis to nothing, `true` or absent takes the group its layers agree on, else its quantity kind |
 
 Omit an axis entirely to have its range auto-calculated from the data.
+
+#### Axis color
+
+An axis is drawn in one color: its line, tick marks, tick labels, title and lock glyph. The color comes from, in order:
+
+1. `color` in the axis config, any CSS color (`"#d62728"`, `"steelblue"`, `"rgb(0 128 0)"`).
+2. The color its layers report: a layer type reports its plain color through [`axisColor(parameters)`](../extension-api/LayerTypes.md#axis-color). When every layer drawn against the axis reports the same color, the axis takes it.
+3. Black, when a layer reports no color (a layer colored through a colorscale) or two layers report different colors. An x axis shared by a red and a blue curve stays black.
+
+The built-in `points` and `lines` layers report their [`color`](BuiltInLayerTypes.md) parameter when they have no `vData`. So a pane with a red curve on the left y axis and a blue one on the right gets a red left axis and a blue right axis with nothing set:
+
+```javascript
+plot.update({
+  data,
+  config: {
+    layers: [
+      { lines: { xData: "d.distance", yData: "d.altitude", color: "#d62728" } },
+      { lines: { xData: "d.distance", yData: "d.noise", yAxis: "yaxis_right", color: "steelblue" } },
+    ],
+  },
+})
+```
+
+Tick labels and titles are drawn from one glyph atlas in black and tinted in the shader, so a color costs nothing. A layer's color read through `axisColor` is read at every render, so a color changed in place with [`plot.layers[i].set("color", value)`](../user-api/LayerHandle.md) recolors its axes without a rebuild.
+
+#### Link groups
+
+In a [`PlotGroup`](../user-api/PlotGroup.md) with `autoLink: true`, axes link when they share a quantity kind and a **link group**. By default an axis's group is its quantity kind, so every axis of one quantity kind links across the group. A layer type can ask for a narrower group by returning `xAxisLinkGroup` / `yAxisLinkGroup` / `zAxisLinkGroup` from [`getAxisConfig`](../extension-api/LayerTypes.md#link-groups); an axis takes that group when every layer drawn against it asks for the same one, and falls back to its quantity kind when they disagree or one asks for none. `link` in the axis config overrides both: a string names the group, `false` leaves the axis unlinked.
+
+```javascript
+// Two panes of one quantity kind that should zoom on their own:
+axes: { yaxis_left: { link: false } }
+// Or two panes that should follow each other and nothing else:
+axes: { yaxis_left: { link: "upper-pair" } }
+```
+
+Linked axes still share a quantity kind; a group never links two kinds. Color and filter axes keep linking by quantity kind. [`plot.getAxisLinkGroup(axisId)`](../user-api/Plot.md#getaxislinkgroupaxisid) returns the group an axis links in.
 
 #### Axis-part visibility
 
@@ -148,7 +187,7 @@ Omit an axis entirely to have its range auto-calculated from the data.
 
 - is **local to one plot** — it never propagates across `linkAxes` and never consults another plot. The only grouping it honours is within the same plot: slots that share a quantity kind are one axis and share one lock.
 - **blocks gestures only.** A locked axis ignores wheel, drag and touch (its free neighbours in the same gesture still move). It does **not** block deliberate changes: a [typed limit](#typed-axis-limits), a programmatic `axis.setDomain()`, and a domain pushed from a linked plot all still move it (a link push is, by design, a programmatic update).
-- shows two cues: the **axis line is drawn red**, and a small **lock glyph** sits beside the title (the glyph is hidden when the title or the whole axis is hidden; the red line still shows).
+- shows one cue, a small **lock glyph** in the axis's [color](#axis-color); the axis keeps its color. The glyph sits beside the title. When the title is hidden (or empty) it moves to the axis's far end (top of a y axis, right end of an x axis), in the tick-label band, and the tick labels it covers are skipped; with the tick labels hidden too it sits just inside the axis line there. A whole-hidden axis (`visible: false`) shows nothing.
 
 Toggle it from code with [`plot.setAxisLocked(slot, on)`](../user-api/Plot.md#setaxislockedslot-on) / read it with [`plot.isAxisLocked(slot)`](../user-api/Plot.md#isaxislockedslot), or directly: **clicking an axis title toggles that axis's lock** (2D and 3D). A drag that starts on the title pans/rotates instead; the toggle fires only on a click that does not move. The `locked` key round-trips through `plot.getConfig()`.
 
@@ -336,6 +375,7 @@ Gladly supports interactive zoom and pan out of the box:
 - **Axis-specific:** mouse wheel or drag over an individual axis affects only that axis
 - **Zoom extent:** 0.5× to 50×
 - **Cursor-anchored:** the data point under the mouse cursor stays fixed during zoom
+- **Modifier drags:** a left drag with Shift held draws a [selection](Selection.md) instead of panning, and one with Alt held (Option on a Mac) does nothing in gladly, so an app can bind Alt+drag to its own gesture through the canvas's mouse events
 
 A zoomed or panned range is written into `axes` (as `min` and `max`) and is returned by `getConfig()`.
 

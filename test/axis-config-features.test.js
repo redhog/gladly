@@ -349,15 +349,17 @@ describe('Lock cues', () => {
   beforeEach(() => { container = makeVisibleContainer() })
   afterEach(() => { plot.destroy(); document.body.removeChild(container) })
 
-  it('draws the axis line red when locked, and the red line survives hidden parts', async () => {
+  it('keeps the axis line its own color when locked, and still shows the glyph with every part hidden', async () => {
     plot = newPlot(container, { margin: MARGIN })
     await plot.update({ data: makeData(), config: baseConfig({ xaxis_bottom: { titleVisible: false, tickLabelsVisible: false } }) })
     plot.setAxisLocked('xaxis_bottom', true)
     await afterRender(plot)
-    const c = plot._getAxis('xaxis_bottom')._lastLineColor
-    assert.isAbove(c[0], 0.5); assert.isBelow(c[1], 0.5); assert.isBelow(c[2], 0.5)
-    assert.isFalse(plot._getAxis('xaxis_bottom')._lastDrewTitle, 'title hidden')
-    assert.isFalse(plot._getAxis('xaxis_bottom')._lastDrewLabels, 'labels hidden')
+    const axis = plot._getAxis('xaxis_bottom')
+    assert.deepEqual(axis._lastLineColor, [0, 0, 0, 1], 'black line, not red')
+    assert.isFalse(axis._lastDrewTitle, 'title hidden')
+    assert.isFalse(axis._lastDrewLabels, 'labels hidden')
+    assert.isTrue(axis._lastDrewLockGlyph, 'the glyph is the cue')
+    assert.isTrue(axis._lastLockGlyphAtEnd, 'at the far end, with no title to sit beside')
   })
 
   it('shows the lock glyph with the title drawn and never for a whole-hidden axis', async () => {
@@ -365,19 +367,19 @@ describe('Lock cues', () => {
     await plot.update({ data: makeData(), config: baseConfig({ xaxis_bottom: { locked: true }, yaxis_left: { visible: false, locked: true } }) })
     await afterRender(plot)
     assert.isTrue(plot._getAxis('xaxis_bottom')._lastDrewLockGlyph, 'glyph with title drawn')
+    assert.isFalse(plot._getAxis('xaxis_bottom')._lastLockGlyphAtEnd, 'beside the title')
     assert.isNotNull(plot._tickLabelAtlas.getEntry(LOCK_GLYPH))
     assert.isFalse(plot._getAxis('yaxis_left')._lastDrewLockGlyph, 'no glyph for hidden axis')
     assert.isNull(plot._getAxis('yaxis_left')._lastLineColor, 'hidden axis draws no line cue')
   })
 
-  it('hides the glyph when the title is hidden, without changing the lock', async () => {
+  it('moves the glyph to the far end when the title is hidden, without changing the lock', async () => {
     plot = newPlot(container, { margin: MARGIN })
     await plot.update({ data: makeData(), config: baseConfig({ xaxis_bottom: { locked: true, titleVisible: false } }) })
     await afterRender(plot)
-    assert.isFalse(plot._getAxis('xaxis_bottom')._lastDrewLockGlyph)
+    assert.isTrue(plot._getAxis('xaxis_bottom')._lastDrewLockGlyph)
+    assert.isTrue(plot._getAxis('xaxis_bottom')._lastLockGlyphAtEnd)
     assert.isTrue(plot.isAxisLocked('xaxis_bottom'), 'still locked')
-    const c = plot._getAxis('xaxis_bottom')._lastLineColor
-    assert.isAbove(c[0], 0.5, 'red line still shows')
   })
 })
 

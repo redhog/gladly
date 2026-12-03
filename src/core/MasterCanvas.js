@@ -50,15 +50,19 @@ void main() {
   gl_Position = vec4(ndc, clip.z / clip.w, 1.0);
   v_uv = a_uv;
 }`,
+    // The atlas glyphs are drawn black; only their alpha (the glyph's coverage) is used,
+    // so one atlas serves labels of any color: the color comes from u_color.
     frag: `#version 300 es
 precision highp float;
 uniform sampler2D u_atlas;
+uniform vec4 u_color;
 in vec2 v_uv;
 out vec4 fragColor;
 void main() {
   ivec2 tc = ivec2(v_uv * vec2(textureSize(u_atlas, 0)));
-  fragColor = texelFetch(u_atlas, tc, 0);
-  if (fragColor.a < 0.05) discard;
+  float coverage = texelFetch(u_atlas, tc, 0).a;
+  if (coverage < 0.05) discard;
+  fragColor = vec4(u_color.rgb, u_color.a * coverage);
 }`,
     attributes: {
       a_anchor:    regl.prop('anchors'),
@@ -69,6 +73,7 @@ void main() {
       u_mvp:         regl.prop('mvp'),
       u_canvas_size: regl.prop('canvasSize'),
       u_atlas:       regl.prop('atlas'),
+      u_color:       regl.prop('color'),
     },
     primitive: 'triangles',
     count:     regl.prop('count'),

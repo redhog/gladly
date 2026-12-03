@@ -2,6 +2,7 @@ import { ScatterLayerTypeBase } from "./ScatterShared.js"
 import { Data } from "../data/Data.js"
 import { registerLayerType } from "../core/LayerTypeRegistry.js"
 import { resolveQuantityKind } from "../compute/ComputationRegistry.js"
+import { parseCssColor } from "../core/colorUtils.js"
 
 function makePointsVert(hasFilter, hasZ, hasColorFilter, hasColorFilter2) {
   return `#version 300 es
@@ -34,6 +35,7 @@ function makePointsVert(hasFilter, hasZ, hasColorFilter, hasColorFilter2) {
 function makePointsFrag(hasFirst, hasSecond) {
   return `#version 300 es
   precision mediump float;
+  ${!hasFirst && !hasSecond ? 'uniform vec4 u_color;' : ''}
   in float value;
   in float value2;
   void main() {
@@ -43,7 +45,7 @@ function makePointsFrag(hasFirst, hasSecond) {
            : 'fragColor = map_color_2d_x_(value);')
        : (hasSecond
            ? 'fragColor = map_color_2d_y_2(value2);'
-           : 'fragColor = vec4(0.0, 0.0, 0.0, 1.0);')}
+           : 'fragColor = u_color;')}
   }
 `
 }
@@ -99,7 +101,11 @@ class PointsLayerType extends ScatterLayerTypeBase {
         color_data2: vData2 !== null ? vData2 : new Float32Array(vertexCount ?? 0).fill(NaN),
         ...(fData != null ? { filter_data: fData } : {}),
       },
-      uniforms: { u_pointSize: () => parameters.pointSize ?? 4 },
+      uniforms: {
+        u_pointSize: () => parameters.pointSize ?? 4,
+        // Plain color without vData / vData2; read live, so a color change needs no rebuild.
+        u_color: () => parseCssColor(parameters.color ?? "#000000"),
+      },
       domains,
       vertexCount,
     }]

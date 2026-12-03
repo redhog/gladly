@@ -11,8 +11,9 @@ import { normalizeData } from "../data/Data.js"
  *   so intermediate QK mismatches never reach linkAxes().
  *
  * - When autoLink is true, all axes across all plots that share the same
- *   quantity kind are automatically linked. Axes that no longer share a QK
- *   after an update are simply unlinked rather than throwing.
+ *   quantity kind and link group (Plot.getAxisLinkGroup: by default the quantity
+ *   kind itself) are automatically linked. Axes that no longer share a QK and
+ *   group after an update are simply unlinked rather than throwing.
  *
  * - When autoLink is false, manual links created via linkAxes() on axes
  *   belonging to plots in the group survive PlotGroup.update() calls
@@ -115,25 +116,24 @@ export class PlotGroup {
   // ─── Internal ─────────────────────────────────────────────────────────────
 
   _updateAutoLinks() {
-    // Collect all axes grouped by quantity kind across all plots.
-    const qkAxes = new Map() // QK → [{ plotName, axisId }]
+    // Collect all axes across all plots, grouped by quantity kind plus link group, so
+    // only axes of one quantity kind ever link (linkAxes() refuses anything else).
+    const qkAxes = new Map() // "QK\0group" → [{ plotName, axisId }]
+    const addAxis = (plot, plotName, axisId) => {
+      const qk = plot.getAxisQuantityKind(axisId)
+      const group = plot.getAxisLinkGroup(axisId)   // null: this axis links to nothing
+      if (qk && group != null) _push(qkAxes, `${qk}\0${group}`, { plotName, axisId })
+    }
 
     for (const [plotName, plot] of this._plots) {
+      if (!plot.axisRegistry) continue
       // Spatial axes
-      if (plot.axisRegistry) {
-        for (const axisId of AXES) {
-          const qk = plot.getAxisQuantityKind(axisId)
-          if (!qk) continue
-          _push(qkAxes, qk, { plotName, axisId })
-        }
-      }
+      for (const axisId of AXES) addAxis(plot, plotName, axisId)
 
       // Color and filter axes (axisId === quantityKind for non-spatial axes)
-      if (plot.axisRegistry) {
-        for (const qk of plot.axisRegistry.getQuantityKinds()) {
-          if (plot.axisRegistry.hasColorAxis(qk) || plot.axisRegistry.hasFilterAxis(qk)) {
-            _push(qkAxes, qk, { plotName, axisId: qk })
-          }
+      for (const qk of plot.axisRegistry.getQuantityKinds()) {
+        if (plot.axisRegistry.hasColorAxis(qk) || plot.axisRegistry.hasFilterAxis(qk)) {
+          addAxis(plot, plotName, qk)
         }
       }
     }
@@ -168,7 +168,7 @@ export class PlotGroup {
 
           const axisA = this._plots.get(a.plotName)._getAxis(a.axisId)
           const axisB = this._plots.get(b.plotName)._getAxis(b.axisId)
-          // Both axes share the same QK (guaranteed by qkAxes grouping),
+          // Both axes share the same QK (guaranteed by the qkAxes key),
           // so linkAxes() will not throw.
           const handle = linkAxes(axisA, axisB)
           this._links.set(key, { unlink: handle.unlink, plotA: a.plotName, plotB: b.plotName })

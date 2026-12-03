@@ -22,6 +22,7 @@ import { LassoInteraction, LASSO_MODES } from "../selection/LassoInteraction.js"
 import { getMasterCanvas } from "./MasterCanvas.js"
 import { globalResourceRegistry } from "./ResourceRegistry.js"
 import { TICK_BAND_PX } from "../axes/Axis.js"
+import { sameCssColor } from "./colorUtils.js"
 
 // 3D plots keep a fixed full margin on every side — the 2D band math (tick / label /
 // title bands) does not apply to axes drawn in model space.
@@ -161,6 +162,16 @@ function buildPlotSchema(data, config) {
             tickLabelsVisible: { type: "boolean", default: true },
             titleVisible: { type: "boolean", default: true },
             locked: { type: "boolean", default: false },
+            color: {
+              type: "string",
+              format: "color",
+              "x-format": "color",
+              description: "CSS color of the axis line, ticks, tick labels and title. Without it the axis takes the color every layer on it reports (LayerType.axisColor), else black."
+            },
+            link: {
+              type: ["string", "boolean"],
+              description: "Link group in a PlotGroup with autoLink: a string joins that group, false links the axis to nothing, true or absent takes the group its layers agree on, else its quantity kind."
+            },
             rotate: { type: "boolean" },
             colorscale: {
               type: "string",
@@ -273,6 +284,9 @@ export class Plot extends GlBase {
     // entry may expand to several). The public plot.layers proxy is keyed by config
     // index instead — see get layers().
     this._layers = []
+    // Spatial slot → [{ configLayerIndex, linkGroup }], the config layers drawn on it;
+    // set by _processLayers().
+    this._axisLayers = new Map()
     this._layerHandleCache = new Map()
     this._layerHandleProxy = null
     this.axisRegistry = null
@@ -745,6 +759,7 @@ export class Plot extends GlBase {
     }
 
     this._layers = []
+    this._axisLayers = new Map()   // rebuilt by _processLayers below
     this._dataTransformNodes = []
 
     if (this._rawData != null) {
@@ -1178,6 +1193,44 @@ export class Plot extends GlBase {
     return axisId
   }
 
+  // The CSS color a spatial axis is drawn in (line, ticks, tick labels, title), or null
+  // for black. An explicit axes.<slot>.color wins. Otherwise the axis takes the color its
+  // layers report through LayerType.axisColor(parameters), when every one of them reports
+  // the same color; a layer that reports none (a colorscale) or a second color leaves it
+  // black. Read live from the config layers, so a color changed in place shows at once.
+  getAxisColor(axisId) {
+    const explicit = this.currentConfig?.axes?.[axisId]?.color
+    if (explicit) return explicit
+    let color = null
+    for (const { configLayerIndex } of this._axisLayers.get(axisId) ?? []) {
+      const [typeName, parameters] = Object.entries(this.currentConfig.layers[configLayerIndex])[0]
+      const reported = getLayerType(typeName).axisColor(parameters)
+      if (!reported) return null
+      if (color && !sameCssColor(color, reported)) return null
+      color = reported
+    }
+    return color
+  }
+
+  // The group an axis links in, in a PlotGroup with autoLink, or null when it links to
+  // nothing. Spatial axes: axes.<slot>.link wins (a string names the group, false links
+  // nothing); otherwise the group every layer on the axis asks for through getAxisConfig
+  // (x/y/zAxisLinkGroup), when they all ask for the same one; otherwise the quantity kind.
+  // Color and filter axes link by quantity kind.
+  getAxisLinkGroup(axisId) {
+    const qk = this.getAxisQuantityKind(axisId)
+    if (!qk) return null
+    if (!Object.prototype.hasOwnProperty.call(AXIS_GEOMETRY, axisId)) return qk
+    const link = this.currentConfig?.axes?.[axisId]?.link
+    if (link === false) return null
+    if (typeof link === 'string' && link !== '') return link
+    // The groups the layers ask for; one shared non-null group wins, anything else
+    // (no group, or layers that disagree) falls back to the quantity kind.
+    const groups = new Set((this._axisLayers.get(axisId) ?? []).map(e => e.linkGroup))
+    const [only] = groups
+    return groups.size === 1 && only != null ? only : qk
+  }
+
   getAxisDomain(axisId) {
     if (Object.prototype.hasOwnProperty.call(AXIS_GEOMETRY, axisId)) {
       const scale = this.axisRegistry?.getScale(axisId)
@@ -1370,6 +1423,9 @@ export class Plot extends GlBase {
   }
 
   async _processLayers(layersConfig, data, epoch) {
+    // Spatial slot → the config layers drawn against it, each with the link group it asks
+    // for. Read by getAxisColor() and getAxisLinkGroup(); swapped in once all layers are built.
+    const axisLayers = new Map()
     for (let configLayerIndex = 0; configLayerIndex < layersConfig.length; configLayerIndex++) {
       const layerSpec = layersConfig[configLayerIndex]
       const entries = Object.entries(layerSpec)
@@ -1389,9 +1445,9 @@ export class Plot extends GlBase {
       const axesConfig = this.currentConfig?.axes ?? {}
 
       const spatial = [
-        [ac.xAxis, ac.xAxisQuantityKind],
-        [ac.yAxis, ac.yAxisQuantityKind],
-        [ac.zAxis, ac.zAxisQuantityKind],
+        [ac.xAxis, ac.xAxisQuantityKind, ac.xAxisLinkGroup],
+        [ac.yAxis, ac.yAxisQuantityKind, ac.yAxisLinkGroup],
+        [ac.zAxis, ac.zAxisQuantityKind, ac.zAxisLinkGroup],
       ].filter(([slot, qk]) => slot && qk != null)
       // A layer whose quantity kind differs from the one an earlier layer put on the same
       // axis is skipped, like a layer that fails to create, rather than failing the plot.
@@ -1423,6 +1479,11 @@ export class Plot extends GlBase {
         continue
       }
       if (this._initEpoch !== epoch) return
+      // Record the layer against each axis it is drawn on, with the link group it asks for.
+      for (const [slot, , linkGroup] of spatial) {
+        if (!axisLayers.has(slot)) axisLayers.set(slot, [])
+        axisLayers.get(slot).push({ configLayerIndex, linkGroup: linkGroup ?? null })
+      }
       for (const layer of gpuLayers) {
         // A gpu-layer (sublayer) may carry its own `selection`: a name to join, or 'none' to
         // opt out. When absent it inherits the config layer's parameters.selection (which may
@@ -1457,6 +1518,7 @@ export class Plot extends GlBase {
       }
     }
     if (this._initEpoch !== epoch) return
+    this._axisLayers = axisLayers
     await compileEnqueuedShaders(this.regl)
   }
 

@@ -22,9 +22,10 @@ A scatter plot that renders individual points coloured by a per-point value mapp
 |-----------|------|----------|---------|-------------|
 | `xData` | expression | yes | — | Data key for x coordinates; also used as the x-axis quantity kind |
 | `yData` | expression | yes | — | Data key for y coordinates; also used as the y-axis quantity kind |
-| `vData` | expression | no | — | Data key for primary color values; also used as the color axis quantity kind. If omitted, points are drawn black |
+| `vData` | expression | no | — | Data key for primary color values; also used as the color axis quantity kind. If omitted, points are drawn in `color` |
 | `vData2` | expression | no | — | Data key for secondary color values for 2D colorscale mapping. If omitted with `vData` present, uses 1D colorscale |
 | `fData` | expression | no | `none` | Data key for filter values (points outside filter range are hidden) |
+| `color` | string | no | black | Plain CSS color, used when there is no `vData` / `vData2`, and reported for the layer's axes (see [Axis color](PlotConfiguration.md#axis-color)). A uniform parameter: `plot.layers[i].set("color", value)` changes it without a rebuild |
 | `pointSize` | integer | no | `4` | Point diameter in pixels (minimum 1) |
 | `xAxis` | string | no | `"xaxis_bottom"` | x-axis position |
 | `yAxis` | string | no | `"yaxis_left"` | y-axis position |
@@ -36,6 +37,7 @@ A scatter plot that renders individual points coloured by a per-point value mapp
 - Spatial quantity kinds: taken from the data's `quantity_kind` metadata for the named column if present; otherwise the column name itself
 - Color axis quantity kind: same resolution for `vData`; the key in `config.axes` must match the resolved quantity kind
 - Colorscale: from `config.axes[quantityKind].colorscale`, or the quantity kind registry
+- Axis color: without `vData` / `vData2` the layer reports `color` through `axisColor`, so its axes take it when every layer on them has the same color; with color data it reports none
 - Supports log scales on all axes via `config.axes[...].scale: "log"`
 - Giving both `vData` and `vData2` makes the layer **fuse a 2D colour pairing** of the two colour axes. Such a pairing is layer-defined and surfaced as a first-class [`Axis2d`](../user-api/Axis2d.md) handle at `plot.axis2d["<vDataQk>__<vData2Qk>"]` (also dot-accessible, e.g. `plot.axis2d.reflectance_au__temperature_K`); the shared 2D colorscale (and the `enabled` / `colorbar` toggles) live in the matching [`config.colorbars`](PlotConfiguration.md#2d-colorbars) entry
 
@@ -95,9 +97,10 @@ A connected-line plot that renders segments between consecutive points, with per
 |-----------|------|----------|---------|-------------|
 | `xData` | expression | yes | — | Data key for x coordinates |
 | `yData` | expression | yes | — | Data key for y coordinates |
-| `vData` | expression | no | — | Data key for primary color values. If omitted, lines are drawn black |
+| `vData` | expression | no | — | Data key for primary color values. If omitted, lines are drawn in `color` |
 | `vData2` | expression | no | — | Data key for secondary color values for 2D colorscale mapping |
 | `fData` | expression | no | `none` | Data key for filter values |
+| `color` | string | no | black | Plain CSS color, used when there is no `vData`, and reported for the layer's axes (see [Axis color](PlotConfiguration.md#axis-color)). A uniform parameter, like `points`' |
 | `lineSegmentIdData` | expression | no | — | Column of segment IDs; only consecutive points sharing the same ID are connected. Segments with mismatched IDs produce a zero-length degenerate line that the rasterizer discards |
 | `lineColorMode` | string | no | `"gradient"` | `"gradient"` — color interpolated linearly along each segment; `"midpoint"` — each half of the segment uses the color of the nearest endpoint |
 | `lineWidth` | number | no | `1.0` | Line width in pixels (browsers typically clamp values above 1) |
