@@ -2,6 +2,7 @@ import { AXIS_GEOMETRY, axisEndpoints, axisPosAtN } from "./AxisRegistry.js"
 import { getAxisQuantityKind } from "./AxisQuantityKindRegistry.js"
 import { projectToScreen } from "../math/mat4.js"
 import { Plot } from "../core/Plot.js"
+import { parseCssColor } from "../core/colorUtils.js"
 
 // ─── Tick formatting (same logic as before) ───────────────────────────────────
 
@@ -39,6 +40,22 @@ function logTickValues(scale, count) {
   const powers = []
   for (let e = firstExp; e <= lastExp; e += step) powers.push(Math.pow(10, e))
   return powers.length >= 2 ? powers : null
+}
+
+// The 6 corners (two triangles) of a billboard quad showing one atlas entry, centered
+// (cx, cy) px from its anchor, each as [offsetX, offsetY, u, v] (pixels y down).
+function quadCorners(entry, cx = 0, cy = 0) {
+  const { pw, ph, u, v, uw, vh } = entry
+  const hw = pw / 2, hh = ph / 2
+  // TL TR BL   TR BR BL
+  return [
+    [cx - hw, cy - hh, u,      v     ],
+    [cx + hw, cy - hh, u + uw, v     ],
+    [cx - hw, cy + hh, u,      v + vh],
+    [cx + hw, cy - hh, u + uw, v     ],
+    [cx + hw, cy + hh, u + uw, v + vh],
+    [cx - hw, cy + hh, u,      v + vh],
+  ]
 }
 
 // Normalise a data value to [0,1] within its domain (matches GLSL normalize_axis).
@@ -189,11 +206,10 @@ export class Axis {
     const qk = axisRegistry.getQkForSlot(this._name)
     if (qk && axisConfig.titleVisible !== false) {
       const unitLabel  = axisConfig.label ?? getAxisQuantityKind(qk).label
-      if (unitLabel) {
-        atlas.markLabels(String(unitLabel).split('\n'))
-        if (this._plot.isAxisLocked?.(this._name)) atlas.markLabels([LOCK_GLYPH])
-      }
+      if (unitLabel) atlas.markLabels(String(unitLabel).split('\n'))
     }
+    // The lock glyph shows beside the title, or at the axis's far end without one.
+    if (this._plot.isAxisLocked?.(this._name)) atlas.markLabels([LOCK_GLYPH])
   }
 
   // Compute the approximate projected screen length of this axis (for tick density).
@@ -232,9 +248,10 @@ export class Axis {
   }
 
   // Greedy screen-space overlap rejection. Returns an array of indices into `ticks`
-  // that can be rendered without their label boxes overlapping.
-  _visibleTickIndices(ticks, screenPositions, tickLabelAtlas) {
-    const accepted = [], boxes = []
+  // that can be rendered without their label boxes overlapping each other or any of the
+  // `reserved` screen boxes ([x0, y0, x1, y1], e.g. the far-end lock glyph).
+  _visibleTickIndices(ticks, screenPositions, tickLabelAtlas, reserved = []) {
+    const accepted = [], boxes = [...reserved]
     for (let i = 0; i < ticks.length; i++) {
       const sp = screenPositions[i]
       if (!sp) continue
@@ -264,11 +281,12 @@ export class Axis {
   render(regl, axisMvp, cw, ch, is3D, atlas, lineCmd, billboardCmd, viewportOrigin = { x: 0, y: 0 }) {
     if (!this.isSpatial) return
     // Reset per-render cue diagnostics before any early return, so a whole-hidden
-    // axis reports no line colour and no drawn parts.
+    // axis reports no line color and no drawn parts.
     this._lastLineColor = null
     this._lastDrewLabels = false
     this._lastDrewTitle = false
     this._lastDrewLockGlyph = false
+    this._lastLockGlyphAtEnd = false
 
     const { axisRegistry, currentConfig } = this._plot
     const axisConfig = currentConfig?.axes?.[this._name] ?? {}
@@ -276,9 +294,17 @@ export class Axis {
     const scale = axisRegistry.getScale(this._name)
     if (!scale) return
 
-    // A locked axis draws its line red; this cue is independent of the labels and
-    // the title, so it survives tickLabelsVisible/titleVisible being false.
+    // The axis color, [r, g, b, a]: the line, ticks, tick labels, title and lock glyph
+    // all take it. Black unless the axis has one (Plot.getAxisColor).
+    const color = parseCssColor(this._plot.getAxisColor(this._name) ?? '#000000')
+    // A locked axis keeps its color; the lock glyph is its only cue.
     const locked = !!this._plot.isAxisLocked?.(this._name)
+    // The title text, or null when the title is hidden or the axis has none. The lock
+    // glyph sits beside the title, or at the axis's far end when there is no title.
+    const qk    = axisRegistry.getQkForSlot(this._name)
+    const title = (qk && axisConfig.titleVisible !== false)
+      ? (axisConfig.label ?? getAxisQuantityKind(qk).label) || null
+      : null
 
     const geom   = AXIS_GEOMETRY[this._name]
     const isLog  = typeof scale.base === 'function'
@@ -295,9 +321,10 @@ export class Axis {
     const outDirLen = Math.sqrt(outDirVec[0]**2 + outDirVec[1]**2)
     const outDir    = outDirLen > 0.5 ? [outDirVec[0]/outDirLen, outDirVec[1]/outDirLen] : [0, 1]
     const pxPerModelUnit = outDirLen / 0.2
+    const placeInPx = !is3D && midS && pxPerModelUnit > 0
 
     let tickModelLen, labelModelDist, titleModelDist, titleLineStep
-    if (!is3D && midS && pxPerModelUnit > 0) {
+    if (placeInPx) {
       // In 2D: place each part at a pixel distance outward from the axis line,
       // converted to model units via the axis's screen scale. The tick band is fixed;
       // the label and title bands are read from the rendered font via the atlas.
@@ -314,6 +341,15 @@ export class Axis {
       titleModelDist = LABEL_DIST_3D + TITLE_EXTRA_3D
       titleLineStep  = TITLE_LINE_STEP_3D
     }
+
+    // The axis's own direction on screen, start → end, as a unit vector (HTML coords,
+    // y down): turns a vertical axis's title and places the lock glyph at the far end.
+    const sStart  = projectToScreen(start, axisMvp, cw, ch)
+    const sEnd    = projectToScreen(end,   axisMvp, cw, ch)
+    const axisDx  = sEnd && sStart ? sEnd[0] - sStart[0] : 0
+    const axisDy  = sEnd && sStart ? sEnd[1] - sStart[1] : 0
+    const axisLen = Math.sqrt(axisDx * axisDx + axisDy * axisDy)
+    const axisDir = axisLen > 0.5 ? [axisDx / axisLen, axisDy / axisLen] : [0, 0]
 
     // ── 1. Tick count based on projected screen length ──────────────────────
     const screenLen   = this._projectedLength(axisMvp, cw, ch)
@@ -341,183 +377,126 @@ export class Axis {
 
     const fullViewport = { x: viewportOrigin.x, y: viewportOrigin.y, width: cw, height: ch }
 
-    const lineColor = locked ? [0.85, 0.10, 0.10, 1] : [0, 0, 0, 1]
-    this._lastLineColor = lineColor
+    this._lastLineColor = color
     lineCmd({
       positions: new Float32Array(lineVerts),
       mvp:       axisMvp,
-      color:     lineColor,
+      color,
       viewport:  fullViewport,
       count:     lineVerts.length / 3,
       depthEnable: is3D,
     })
 
-    // ── 3. Tick labels ──────────────────────────────────────────────────────
     if (!atlas.texture) return
-    const labels = ticks.map(t => formatTick(t))
 
-    if (axisConfig.tickLabelsVisible !== false) {
-
-    // Compute label anchor positions in model space and project to screen.
-    const anchors3D = ticks.map((t) => {
-      const n = normaliseValue(t, domain, isLog)
-      if (!isFinite(n)) return null
-      const pos = axisPosAtN(this._name, n)
-      return [pos[0] + ow[0]*labelModelDist, pos[1] + ow[1]*labelModelDist, pos[2] + ow[2]*labelModelDist]
-    })
-    const screenPositions = anchors3D.map(a => a ? projectToScreen(a, axisMvp, cw, ch) : null)
-
-    const visIdx = this._visibleTickIndices(ticks, screenPositions, atlas)
-
-    // Build billboard vertex arrays.
-    const aAnchor = [], aOffsetPx = [], aUV = []
-
-    for (const i of visIdx) {
-      const anchor3D = anchors3D[i]
-      if (!anchor3D) continue
-      const entry = atlas.getEntry(labels[i])
-      if (!entry) continue
-      const { pw, ph, u, v, uw, vh } = entry
-      const hw = pw / 2, hh = ph / 2
-      // 6 vertices (2 triangles): TL TR BL   TR BR BL
-      const corners = [
-        [-hw, -hh, u,    v   ],
-        [+hw, -hh, u+uw, v   ],
-        [-hw, +hh, u,    v+vh],
-        [+hw, -hh, u+uw, v   ],
-        [+hw, +hh, u+uw, v+vh],
-        [-hw, +hh, u,    v+vh],
-      ]
-      for (const [ox, oy, tu, tv] of corners) {
-        aAnchor.push(...anchor3D)
-        aOffsetPx.push(ox, oy)
-        aUV.push(tu, tv)
+    // Draw atlas billboards in the axis color, one call for a list of quads; each quad is
+    // [anchor3D, corners] with corners from quadCorners(). Returns whether anything drew.
+    const drawQuads = (quads) => {
+      const anchors = [], offsetsPx = [], uvs = []
+      for (const [anchor3D, corners] of quads) {
+        for (const [ox, oy, tu, tv] of corners) {
+          anchors.push(...anchor3D)
+          offsetsPx.push(ox, oy)
+          uvs.push(tu, tv)
+        }
       }
-    }
-
-    if (aAnchor.length > 0) {
+      if (anchors.length === 0) return false
       billboardCmd({
-        anchors:    new Float32Array(aAnchor),
-        offsetsPx:  new Float32Array(aOffsetPx),
-        uvs:        new Float32Array(aUV),
+        anchors:    new Float32Array(anchors),
+        offsetsPx:  new Float32Array(offsetsPx),
+        uvs:        new Float32Array(uvs),
         mvp:        axisMvp,
         canvasSize: [cw, ch],
         atlas:      atlas.texture,
         viewport:   fullViewport,
-        count:      aAnchor.length / 3,
+        count:      anchors.length / 3,
         depthEnable: is3D,
+        color,
       })
-      this._lastDrewLabels = true
+      return true
     }
-    } // end tickLabelsVisible
 
-    // ── 4. Axis title ───────────────────────────────────────────────────────
-    const qk        = axisRegistry.getQkForSlot(this._name)
-    if (!qk) return
-    if (axisConfig.titleVisible === false) return
-    const unitLabel  = axisConfig.label ?? getAxisQuantityKind(qk).label
-    if (!unitLabel) return
+    // ── 3. Lock glyph at the far end, for a locked axis with no title ───────
+    // It sits in the tick-label band at the axis's far end (top or right), pulled back
+    // along the axis by half its size so it ends where the axis ends; tick labels it
+    // would cover are skipped. With the tick labels hidden as well there is no band
+    // outside the line to hold it, so it sits just inside the line instead.
+    const glyph = locked ? atlas.getEntry(LOCK_GLYPH) : null
+    let endGlyph = null   // { anchor3D, cx, cy, box }: the glyph's anchor, pixel offset and screen box
+    if (glyph && !title) {
+      const hw = glyph.pw / 2, hh = glyph.ph / 2
+      const outDist = (placeInPx && axisConfig.tickLabelsVisible === false)
+        ? -(Math.abs(outDir[0]) * hw + Math.abs(outDir[1]) * hh + atlas.gap) / pxPerModelUnit
+        : labelModelDist
+      const anchor3D = [end[0] + ow[0]*outDist, end[1] + ow[1]*outDist, end[2] + ow[2]*outDist]
+      const back = Math.abs(axisDir[0]) * hw + Math.abs(axisDir[1]) * hh
+      const cx = -axisDir[0] * back, cy = -axisDir[1] * back
+      const s = projectToScreen(anchor3D, axisMvp, cw, ch)
+      const box = s ? [s[0] + cx - hw, s[1] + cy - hh, s[0] + cx + hw, s[1] + cy + hh] : null
+      endGlyph = { anchor3D, cx, cy, box }
+    }
 
-    const titleLines = String(unitLabel).split('\n')
+    // ── 4. Tick labels ──────────────────────────────────────────────────────
+    if (axisConfig.tickLabelsVisible !== false) {
+      const labels = ticks.map(t => formatTick(t))
+      // Label anchor positions in model space, and where they land on screen.
+      const anchors3D = ticks.map((t) => {
+        const n = normaliseValue(t, domain, isLog)
+        if (!isFinite(n)) return null
+        const pos = axisPosAtN(this._name, n)
+        return [pos[0] + ow[0]*labelModelDist, pos[1] + ow[1]*labelModelDist, pos[2] + ow[2]*labelModelDist]
+      })
+      const screenPositions = anchors3D.map(a => a ? projectToScreen(a, axisMvp, cw, ch) : null)
+      const reserved = endGlyph?.box ? [endGlyph.box] : []
+      const quads = []
+      for (const i of this._visibleTickIndices(ticks, screenPositions, atlas, reserved)) {
+        const entry = atlas.getEntry(labels[i])
+        if (anchors3D[i] && entry) quads.push([anchors3D[i], quadCorners(entry)])
+      }
+      this._lastDrewLabels = drawQuads(quads)
+    }
 
-    // Place title at axis midpoint + larger outward offset
+    // ── 5. Axis title ───────────────────────────────────────────────────────
+    // Turn the title 90° CW when the axis is more vertical than horizontal in screen
+    // space (works for 2D and 3D). Rotation: (ox, oy) → (oy, -ox).
+    const isVertical = Math.abs(axisDy) > Math.abs(axisDx)
+    const rotate = ([ox, oy, tu, tv]) => isVertical ? [oy, -ox, tu, tv] : [ox, oy, tu, tv]
+    // Place the title at the axis midpoint + a larger outward offset.
     const titleAnchorBase = [
       mid3D[0] + ow[0] * titleModelDist,
       mid3D[1] + ow[1] * titleModelDist,
       mid3D[2] + ow[2] * titleModelDist,
     ]
-
-    // Rotate the title 90° CW when the axis is more vertical than horizontal in
-    // screen space (works for 2D and 3D). Rotation: (ox, oy) → (oy, -ox).
-    const sStart = projectToScreen(start, axisMvp, cw, ch)
-    const sEnd   = projectToScreen(end,   axisMvp, cw, ch)
-    const axisDx = sEnd && sStart ? sEnd[0] - sStart[0] : 0
-    const axisDy = sEnd && sStart ? sEnd[1] - sStart[1] : 0
-    const isVertical = Math.abs(axisDy) > Math.abs(axisDx)
-    const rotate = ([ox, oy, tu, tv]) => isVertical ? [oy, -ox, tu, tv] : [ox, oy, tu, tv]
-
-    const titleAnchor = [], titleOffsets = [], titleUVs = []
-    let lineOffset = 0
     let firstLineHw = 0   // half-width of line 0, to place the lock glyph at its end
-    for (let li = 0; li < titleLines.length; li++) {
-      const entry = atlas.getEntry(titleLines[li])
-      if (!entry) continue
-      const { pw, ph, u, v, uw, vh } = entry
-      const hw = pw / 2, hh = ph / 2
-      if (li === 0) firstLineHw = hw
-      // Shift successive lines along the outward screen direction
-      const anchor3D = [
-        titleAnchorBase[0] + ow[0]*lineOffset,
-        titleAnchorBase[1] + ow[1]*lineOffset,
-        titleAnchorBase[2] + ow[2]*lineOffset,
-      ]
-      const corners = [
-        [-hw, -hh, u,    v   ],
-        [+hw, -hh, u+uw, v   ],
-        [-hw, +hh, u,    v+vh],
-        [+hw, -hh, u+uw, v   ],
-        [+hw, +hh, u+uw, v+vh],
-        [-hw, +hh, u,    v+vh],
-      ].map(rotate)
-      for (const [ox, oy, tu, tv] of corners) {
-        titleAnchor.push(...anchor3D)
-        titleOffsets.push(ox, oy)
-        titleUVs.push(tu, tv)
+    if (title) {
+      const quads = []
+      let lineOffset = 0
+      for (const [li, line] of String(title).split('\n').entries()) {
+        const entry = atlas.getEntry(line)
+        if (entry) {
+          if (li === 0) firstLineHw = entry.pw / 2
+          // Successive lines step further out along the outward direction.
+          const anchor3D = [
+            titleAnchorBase[0] + ow[0]*lineOffset,
+            titleAnchorBase[1] + ow[1]*lineOffset,
+            titleAnchorBase[2] + ow[2]*lineOffset,
+          ]
+          quads.push([anchor3D, quadCorners(entry).map(rotate)])
+        }
+        lineOffset += titleLineStep
       }
-      lineOffset += titleLineStep  // shift next line further out in model space
+      this._lastDrewTitle = drawQuads(quads)
     }
 
-    if (titleAnchor.length > 0) {
-      billboardCmd({
-        anchors:    new Float32Array(titleAnchor),
-        offsetsPx:  new Float32Array(titleOffsets),
-        uvs:        new Float32Array(titleUVs),
-        mvp:        axisMvp,
-        canvasSize: [cw, ch],
-        atlas:      atlas.texture,
-        viewport:   fullViewport,
-        count:      titleAnchor.length / 3,
-        depthEnable: is3D,
-      })
-      this._lastDrewTitle = true
-    }
-
-    // ── 5. Lock glyph ─────────────────────────────────────────────────────────
-    // A small glyph at the end of the title text, on the same line (same outward
-    // distance as the title, shifted along the text direction past its last glyph).
-    // Drawn only where the title is drawn. Purely visual — it reflects the lock, it
-    // does not set it (the red line is the cue that always shows).
-    if (locked) {
-      const entry = atlas.getEntry(LOCK_GLYPH)
-      if (entry) {
-        const { pw, ph, u, v, uw, vh } = entry
-        const hw = pw / 2, hh = ph / 2
-        // Centre the glyph just past the end of the first title line, in the text's
-        // reading direction (local +ox), then share the title's rotation + anchor.
-        const endX = firstLineHw + atlas.gap + hw
-        const corners = [
-          [endX - hw, -hh, u,    v   ],
-          [endX + hw, -hh, u+uw, v   ],
-          [endX - hw, +hh, u,    v+vh],
-          [endX + hw, -hh, u+uw, v   ],
-          [endX + hw, +hh, u+uw, v+vh],
-          [endX - hw, +hh, u,    v+vh],
-        ].map(rotate)
-        const gA = [], gO = [], gU = []
-        for (const [ox, oy, tu, tv] of corners) { gA.push(...titleAnchorBase); gO.push(ox, oy); gU.push(tu, tv) }
-        billboardCmd({
-          anchors:    new Float32Array(gA),
-          offsetsPx:  new Float32Array(gO),
-          uvs:        new Float32Array(gU),
-          mvp:        axisMvp,
-          canvasSize: [cw, ch],
-          atlas:      atlas.texture,
-          viewport:   fullViewport,
-          count:      gA.length / 3,
-          depthEnable: is3D,
-        })
-        this._lastDrewLockGlyph = true
-      }
+    // ── 6. Lock glyph ───────────────────────────────────────────────────────
+    // Beside the title: just past the end of its first line, in the text's reading
+    // direction, sharing the title's anchor and rotation. Without a title: at the far end.
+    if (glyph && title) {
+      const endX = firstLineHw + atlas.gap + glyph.pw / 2
+      this._lastDrewLockGlyph = drawQuads([[titleAnchorBase, quadCorners(glyph, endX, 0).map(rotate)]])
+    } else if (endGlyph) {
+      this._lastDrewLockGlyph = drawQuads([[endGlyph.anchor3D, quadCorners(glyph, endGlyph.cx, endGlyph.cy)]])
+      this._lastLockGlyphAtEnd = this._lastDrewLockGlyph
     }
   }
 

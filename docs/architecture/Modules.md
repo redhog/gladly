@@ -61,7 +61,7 @@ Detailed breakdown of each source module, organised by subdirectory. For the hig
 ```javascript
 this.regl             // The single regl instance shared by all plots
 this.axisLineCmd      // Compiled regl command for axis lines/ticks (shared)
-this.axisBillboardCmd // Compiled regl command for tick-label billboards (shared)
+this.axisBillboardCmd // Compiled regl command for tick-label billboards (shared); its `color` prop tints the black atlas glyphs by their alpha
 this.fboRegistry      // FramebufferRegistry — named cross-plot FBOs
 this._plots           // Set<Plot> — all registered plots
 this._dirtyPlots      // Set<Plot> — plots scheduled for the next frame
@@ -166,6 +166,7 @@ this._renderCallbacks    // Set<function> — called after each _drawSync()
   schema: (data) => JSONSchema,
   createLayer: (parameters, data) => Array<{ attributes, uniforms, primitive?, vertexCount? }>,
   getAxisConfig: (parameters, data) => axisConfig,  // optional dynamic resolver
+  axisColor: (parameters) => string|null,           // optional: plain color reported for the axes
 }
 ```
 
@@ -191,7 +192,9 @@ this._renderCallbacks    // Set<function> — called after each _drawSync()
 **`resolveAxisConfig(parameters, data)`**
 - Starts with static declarations as defaults
 - Calls `getAxisConfig(parameters, data)` if present; dynamic non-`undefined` values override statics
-- Returns fully resolved `{ xAxis, xAxisQuantityKind, yAxis, yAxisQuantityKind, colorAxisQuantityKinds, filterAxisQuantityKinds }`
+- Returns fully resolved `{ xAxis, xAxisQuantityKind, yAxis, yAxisQuantityKind, colorAxisQuantityKinds, filterAxisQuantityKinds, xAxisLinkGroup, yAxisLinkGroup, zAxisLinkGroup }` (link groups `null` unless asked for)
+
+**`axisColor(parameters)`**: the layer's plain CSS color for its axes; `null` by default. `Plot.getAxisColor()` calls it at every render.
 
 **`schema(data)`** — Returns JSON Schema (Draft 2020-12) for layer parameters.
 
@@ -253,7 +256,7 @@ this._renderCallbacks    // Set<function> — called after each _drawSync()
 - `subscribe(callback)` / `unsubscribe(callback)` — register for domain-change notifications
 - Re-entrancy guard prevents infinite loops when axes are linked bidirectionally
 - Works for spatial axes (e.g. `"xaxis_bottom"`), color axes, and filter axes via a unified `Plot.getAxisDomain` / `Plot.setAxisDomain` interface
-- `render()` / `prepareAtlas()` — draw the axis line, tick marks, tick labels and title as WebGL lines + atlas billboards (no-op for non-spatial or `visible: false` axes). In 2D the three bands sit at pixel distances outward from the axis line, converted to model units via the axis's screen scale: the tick band is the one fixed length (`TICK_BAND_PX`), while the label and title bands are **read from the rendered font** via `tickLabelBandPx(atlas)` / `titleBandPx(atlas)` (which call `TickLabelAtlas.measure` / `.lineHeight` / `.gap`), so placement is font-size-correct rather than pinned to a line-height constant. `tickLabelsVisible: false` / `titleVisible: false` skip the labels / title (and free their margin band via `Plot._layoutMargin()`). A **locked** axis (read live via `plot.isAxisLocked`) draws its line red and a lock glyph beside the title; the red line is independent of the labels and title. `labelAnchorPx(atlas)` / `titleBandStartPx(atlas)` are used by `ZoomController` to place the limit-edit boxes on the tick-label row and to detect the title band
+- `render()` / `prepareAtlas()` — draw the axis line, tick marks, tick labels and title as WebGL lines + atlas billboards (no-op for non-spatial or `visible: false` axes). In 2D the three bands sit at pixel distances outward from the axis line, converted to model units via the axis's screen scale: the tick band is the one fixed length (`TICK_BAND_PX`), while the label and title bands are **read from the rendered font** via `tickLabelBandPx(atlas)` / `titleBandPx(atlas)` (which call `TickLabelAtlas.measure` / `.lineHeight` / `.gap`), so placement is font-size-correct rather than pinned to a line-height constant. `tickLabelsVisible: false` / `titleVisible: false` skip the labels / title (and free their margin band via `Plot._layoutMargin()`). Every part, the lock glyph included, is drawn in the axis color from `plot.getAxisColor()` (black when it returns `null`): the line through the line command's color, the labels and title through the billboard command's `color`, which tints the black atlas glyphs by their alpha. A **locked** axis (read live via `plot.isAxisLocked`) keeps its color and shows only a lock glyph: beside the title, or, when the title is hidden or empty, at the axis's far end in the tick-label band (the tick labels it covers are skipped through `_visibleTickIndices`' reserved boxes), or just inside the line there when the tick labels are hidden too. `labelAnchorPx(atlas)` / `titleBandStartPx(atlas)` are used by `ZoomController` to place the limit-edit boxes on the tick-label row and to detect the title band
 - `getConfig()` / `setConfig(cfg)` / static `Axis.schema()` — per-axis counterparts of `plot.getConfig()`, `plot.update({config})` and static `Plot.schema()`; `getConfig()` returns the merged per-slot config (`plot._axisConfig(slot)`), deep-equal to `plot.getConfig().axes[slot]`
 
 Obtained via `plot.axes[axisName]`.
@@ -323,6 +326,8 @@ These files are stubs (`// Merged into AxisRegistry.js`). All color and filter a
 **Purpose:** Handles zoom and pan interactions.
 
 Constructed during `_initialize()`, binding native pointer, touch, and wheel listeners directly to the plot's WebGL canvas (no D3 zoom behaviour, no SVG). Detects which region the gesture starts in (plot area, or an individual axis margin) and updates only the relevant D3 scales. Uses cursor-anchored zoom: the data value under the cursor stays fixed as the scale is expanded/contracted. Works in log space for log-scale axes.
+
+A left mousedown with Shift (lasso) or Alt held is ignored, so neither pans; Alt+drag is left to the app.
 
 Each gesture loop (mouse-drag, touch-drag, touch-zoom, wheel) **skips a locked axis** (`plot.isAxisLocked`) before calling `setDomain`, so free axes of the same gesture still move; this covers 2D and 3D alike (3D rotation never calls `setDomain`, so locks do not touch it). A plain left **click** on an axis title — mousedown then mouseup with movement under `CLICK_SLOP_PX` — toggles that axis's lock on mouseup via `plot.setAxisLocked`; a drag past the slop pans/rotates instead. `_titleBandHit()` resolves the 2D title band (the outer strip of the margin, beyond the tick and label bands, of a side whose title is drawn); `_resolveTitleToggleTarget()` uses it in 2D and a single resolved axis with a drawn title in 3D.
 

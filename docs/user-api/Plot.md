@@ -99,7 +99,7 @@ The returned object is a shallow copy of the last config passed to `update()`, w
 - **Color axes**: `min`/`max` reflect the current color range.
 - **Filter axes**: `min`/`max` reflect the current filter bounds (either bound may be `null` for open ranges).
 
-The result can be passed back to `update({ config })` to restore the exact current view, or serialised for state-saving / cross-plot synchronisation. The axis-part keys `visible`, `tickLabelsVisible`, `titleVisible` and `locked` round-trip through it as well (see [PlotConfiguration](../configuration/PlotConfiguration.md#axis-part-visibility)).
+The result can be passed back to `update({ config })` to restore the exact current view, or serialised for state-saving / cross-plot synchronisation. The axis-part keys `visible`, `tickLabelsVisible`, `titleVisible` and `locked`, and `color` and `link`, round-trip through it as well (see [PlotConfiguration](../configuration/PlotConfiguration.md#axis-part-visibility)).
 
 ### `resetAxes()`
 
@@ -114,6 +114,14 @@ Returns `true` when `slot` holds the range lock, or when another slot **of this 
 Turns the range lock on or off. Writes the `locked` key into `axes.<slot>` — setting it on the slot when turning on, clearing it on the slot and every same-quantity-kind sibling of this plot when turning off — then **re-renders without `update()`** (no layer rebuild). It touches only this plot's config, so the change round-trips through `getConfig()` with no extra work.
 
 A locked axis ignores zoom, pan and scroll gestures (on any plot, 2D or 3D), and `resetAxes()` skips it, until the lock is switched off. It does **not** block deliberate changes: a typed limit, a programmatic `setDomain()`, and a domain pushed from a linked plot all still move it. See [Range lock](../configuration/PlotConfiguration.md#range-lock).
+
+### `getAxisColor(axisId)`
+
+Returns the CSS color the spatial axis `axisId` is drawn in (its line, tick marks, tick labels, title and lock glyph), or `null` for black. `axes.<slot>.color` wins; otherwise the axis takes the color every layer drawn against it reports through [`axisColor(parameters)`](../extension-api/LayerTypes.md#axis-color), and `null` when one reports none or two differ. Read at every render, so a layer color changed in place shows at once. See [Axis color](../configuration/PlotConfiguration.md#axis-color).
+
+### `getAxisLinkGroup(axisId)`
+
+Returns the link group `axisId` joins in a [`PlotGroup`](PlotGroup.md) with `autoLink: true`, or `null` when it links to nothing. For a spatial axis: `axes.<slot>.link` wins (a non-empty string is the group, `false` gives `null`); otherwise the group every layer on the axis asks for through `getAxisConfig`, when they all ask for the same one; otherwise the axis's quantity kind. A color or filter axis returns its quantity kind; an axis with no quantity kind returns `null`. See [Link groups](../configuration/PlotConfiguration.md#link-groups).
 
 ### `lookup(x, y)`
 

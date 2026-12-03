@@ -10,6 +10,7 @@ import { ScatterLayerTypeBase } from "./ScatterShared.js"
 import { Data } from "../data/Data.js"
 import { registerLayerType } from "../core/LayerTypeRegistry.js"
 import { EXPRESSION_REF_OPT, resolveQuantityKind, resolveExprToColumn } from "../compute/ComputationRegistry.js"
+import { parseCssColor } from "../core/colorUtils.js"
 
 function makeLinesVert(hasFilter, hasSegIds, hasV, hasV2, hasZ, hasColorFilter, hasColorFilter2) {
   return `#version 300 es
@@ -56,6 +57,7 @@ function makeLinesFrag(hasFirst, hasSecond) {
   return `#version 300 es
   precision mediump float;
   uniform float u_lineColorMode;
+  ${!hasFirst ? 'uniform vec4 u_color;' : ''}
   in float v_color_start;
   in float v_color_end;
   in float v_color2_start;
@@ -63,7 +65,7 @@ function makeLinesFrag(hasFirst, hasSecond) {
   in float v_t;
   void main() {
     ${!hasFirst ? `
-    fragColor = vec4(0.0, 0.0, 0.0, 1.0);` : hasSecond ? `
+    fragColor = u_color;` : hasSecond ? `
     float value = u_lineColorMode > 0.5
       ? (v_t < 0.5 ? v_color_start : v_color_end)
       : mix(v_color_start, v_color_end, v_t);
@@ -160,6 +162,8 @@ class LinesLayerType extends ScatterLayerTypeBase {
       },
       uniforms: {
         u_lineColorMode: () => (parameters.lineColorMode ?? "gradient") === "midpoint" ? 1.0 : 0.0,
+        // Plain color without vData; read live, so a color change needs no rebuild.
+        u_color: () => parseCssColor(parameters.color ?? "#000000"),
       },
       domains,
       primitive: "lines",

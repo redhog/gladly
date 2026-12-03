@@ -326,8 +326,9 @@ export class ZoomController {
 
     canvas.addEventListener('mousedown', (e) => {
       e.preventDefault()
-      // Shift+drag is reserved for lasso selection — do not pan
-      if (e.button === 0 && e.shiftKey) return
+      // Shift+drag is reserved for lasso selection, and Alt+drag (Option on a Mac) is left
+      // to the app for its own gesture: neither pans
+      if (e.button === 0 && (e.shiftKey || e.altKey)) return
 
       dragRect = canvas.getBoundingClientRect()
       const mx = e.clientX - dragRect.left

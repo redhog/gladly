@@ -4,7 +4,7 @@
 
 1. **Atomic updates** — `plotGroup.update()` normalises data once so every plot shares the same `DataGroup` instance, then updates all plots before re-establishing any links. This means an axis QK mismatch caused by one plot being in an intermediate state never reaches `linkAxes()`.
 
-2. **Auto-linking** — when `autoLink: true` is passed to the constructor, any two axes across any two member plots that share the same quantity kind are automatically linked. When a subsequent `update()` changes QKs so that two axes no longer match, the link is silently removed instead of throwing.
+2. **Auto-linking** — when `autoLink: true` is passed to the constructor, any two axes across any two member plots that share the same quantity kind and [link group](../configuration/PlotConfiguration.md#link-groups) are automatically linked. An axis's link group is its quantity kind unless its layers ask for another (`getAxisConfig`'s `xAxisLinkGroup` / `yAxisLinkGroup` / `zAxisLinkGroup`) or `axes.<slot>.link` sets one (`false` for none). When a subsequent `update()` changes QKs or groups so that two axes no longer match, the link is silently removed instead of throwing.
 
 When `autoLink` is `false`, you can still link axes manually with [`linkAxes()`](Axis.md#linkaxesaxis1-axis2) using axes from any of the member plots. Those links survive `PlotGroup.update()` calls without firing and without throwing, for two reasons:
 
@@ -27,7 +27,7 @@ const group = new PlotGroup(
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `plots` | `{ [name]: Plot }` | Initial set of named plots. May be empty (`{}`). |
-| `options.autoLink` | `boolean` | Default `false`. When `true`, axes sharing the same quantity kind across all member plots are automatically linked and kept in sync on every `update()`. |
+| `options.autoLink` | `boolean` | Default `false`. When `true`, axes sharing the same quantity kind and link group across all member plots are automatically linked and kept in sync on every `update()`. |
 
 If `autoLink` is `true`, linking runs immediately at construction time over whatever plots are provided.
 
@@ -98,9 +98,9 @@ group.destroy()
 When `autoLink: true`, after every `update()`, `add()`, or construction call, `PlotGroup` rebuilds its internal link set as follows:
 
 1. Enumerate every active axis on every member plot — spatial (`xaxis_bottom`, `xaxis_top`, `yaxis_left`, `yaxis_right`), color, and filter axes.
-2. Group them by quantity kind.
-3. For every pair of axes in the same quantity-kind group that are on **different** plots, ensure a bidirectional link exists via `linkAxes()`.
-4. Any existing link whose two axes no longer share a quantity kind is silently removed via `unlink()`.
+2. Group them by quantity kind plus link group, read from [`plot.getAxisLinkGroup(axisId)`](Plot.md#getaxislinkgroupaxisid). An axis whose group is `null` (`axes.<slot>.link: false`) joins no group. Color and filter axes are grouped by quantity kind alone, which is also every spatial axis's default group, so they link with the spatial axes of their kind as before.
+3. For every pair of axes in the same group that are on **different** plots, ensure a bidirectional link exists via `linkAxes()`.
+4. Any existing link whose two axes no longer share a quantity kind and group is silently removed via `unlink()`.
 
 Links between two axes on the **same** plot are never created — use `linkAxes()` directly for that.
 

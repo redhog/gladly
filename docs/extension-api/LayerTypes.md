@@ -10,7 +10,8 @@ A `LayerType` encapsulates everything needed to render one kind of data visualiz
 
 - GLSL vertex and fragment shaders
 - Optional static axis declarations (for schema introspection and layer compatibility checks)
-- A dynamic `getAxisConfig` resolver (for axis config that depends on parameters)
+- A dynamic `getAxisConfig` resolver (for axis config that depends on parameters, including [link groups](#link-groups))
+- An optional `axisColor` hook reporting the layer's plain color for its axes ([Axis color](#axis-color))
 - A JSON Schema describing configuration parameters
 - A `createLayer` factory that maps parameters + data → GPU attributes and uniforms
 
@@ -406,6 +407,45 @@ const fixedScatterType = new LayerType({
 ```
 
 Static declarations and `getAxisConfig` can be mixed freely. Dynamic values (non-`undefined`) override statics. Either is sufficient when it covers all needed axis information.
+
+---
+
+## Axis color
+
+A layer drawn in one plain color can report it, so the axes it is drawn against take that color (see [Axis color](../configuration/PlotConfiguration.md#axis-color)). Give the layer type an `axisColor(parameters)` function returning a CSS color string, or `null` for none. An axis takes the color when every layer on it reports the same one; it stays black when a layer reports `null` or two layers differ. The default, for a layer type without the hook, is `null`, which suits a layer colored through a colorscale.
+
+```javascript
+const traceLayer = new LayerType({
+  name: "trace",
+  // ...shaders, schema, createLayer...
+  axisColor: function(parameters) {
+    return parameters.color ?? null
+  },
+})
+```
+
+`axisColor` is called at every render with the layer's live parameters, so a color changed in place through a uniform parameter (`plot.layers[i].set("color", value)`) recolors the axes without a rebuild. The built-in `points` and `lines` implement it on their `color` parameter.
+
+---
+
+## Link groups
+
+In a [`PlotGroup`](../user-api/PlotGroup.md) with `autoLink: true`, axes of one quantity kind link across plots. A layer type can split them into **link groups**: return `xAxisLinkGroup`, `yAxisLinkGroup` or `zAxisLinkGroup` (a string) from `getAxisConfig`, and the axis links only with axes of the same quantity kind in the same group.
+
+```javascript
+const decayLayer = new LayerType({
+  name: "decay",
+  xAxis: "xaxis_bottom", xAxisQuantityKind: "distance_m",
+  yAxis: "yaxis_left",   yAxisQuantityKind: "signal_v",
+  // Each channel's panes share a vertical range; other channels keep their own.
+  getAxisConfig: function(parameters, data) {
+    return { yAxisLinkGroup: `signal_v:${parameters.channel}` }
+  },
+  // ...shaders, schema, createLayer...
+})
+```
+
+An axis takes a group when every layer drawn against it asks for the same one. When they disagree, or one asks for none, the axis falls back to its quantity kind, so a pane that draws two channels on one axis still links with the other plain axes of that kind. `axes.<slot>.link` in the plot config overrides the group (see [Link groups](../configuration/PlotConfiguration.md#link-groups)). Color and filter axes always link by quantity kind.
 
 ---
 
@@ -966,7 +1006,7 @@ new LayerType({ name,
                 yAxis, yAxisQuantityKind,
                 colorAxisQuantityKinds,
                 filterAxisQuantityKinds,
-                getAxisConfig,
+                getAxisConfig, axisColor,
                 vert, frag, schema, createLayer, createDrawCommand, pickInfo })
 ```
 
@@ -980,6 +1020,7 @@ new LayerType({ name,
 | `colorAxisQuantityKinds` | Record&lt;string,string&gt; | Static dict mapping GLSL name suffix → quantity kind for color axes. Optional, defaults to `{}`. |
 | `filterAxisQuantityKinds` | Record&lt;string,string&gt; | Static dict mapping GLSL name suffix → quantity kind for filter axes. Optional, defaults to `{}`. |
 | `getAxisConfig` | function | `(parameters, data) => axisConfig` — dynamic axis config; overrides static fields wherever it returns a non-`undefined` value. Optional if statics cover all needed info. |
+| `axisColor` | function | `(parameters) => string \| null`: the layer's plain CSS color, reported for its axes ([Axis color](#axis-color)). Optional; defaults to `null`. Attached through the generic function injection below. |
 | `vert` | string | GLSL vertex shader |
 | `frag` | string | GLSL fragment shader |
 | `schema` | function | `(data) => JSONSchema` |
@@ -1010,10 +1051,13 @@ the other named hooks go through their own dedicated slots.
   yAxisQuantityKind?: string,
   colorAxisQuantityKinds?: Record<string, string>,  // suffix → quantity kind
   filterAxisQuantityKinds?: Record<string, string>, // suffix → quantity kind
+  xAxisLinkGroup?: string | null,              // link group of the x axis (see Link groups)
+  yAxisLinkGroup?: string | null,              // link group of the y axis
+  zAxisLinkGroup?: string | null,              // link group of the z axis
 }
 ```
 
-Any field that is `undefined` (or absent) leaves the corresponding static declaration in effect. `null` for `xAxis`/`yAxis` explicitly suppresses that axis.
+Any field that is `undefined` (or absent) leaves the corresponding static declaration in effect. `null` for `xAxis`/`yAxis` explicitly suppresses that axis. A link group of `null` (the default) asks for none: the axis links by its quantity kind.
 
 **Automatically provided shader uniforms:**
 
@@ -1090,7 +1134,8 @@ bool filter_in_range(vec4 range, float value)
 | `createDrawCommand(regl, layer)` | Compiles shaders and returns a regl draw function; maps color/filter axis uniforms via `colorAxisQuantityKinds`/`filterAxisQuantityKinds` suffixes |
 | `schema(data)` | Returns JSON Schema for layer parameters |
 | `createLayer(parameters, data)` | Calls user factory + `resolveAxisConfig`, returns a ready-to-render Layer |
-| `resolveAxisConfig(parameters, data)` | Merges static declarations with `getAxisConfig` output (dynamic wins on non-`undefined`) |
+| `resolveAxisConfig(parameters, data)` | Merges static declarations with `getAxisConfig` output (dynamic wins on non-`undefined`); includes `xAxisLinkGroup` / `yAxisLinkGroup` / `zAxisLinkGroup`, `null` unless asked for |
+| `axisColor(parameters)` | The layer's plain CSS color for its axes, or `null` (the default) |
 
 ---
 
