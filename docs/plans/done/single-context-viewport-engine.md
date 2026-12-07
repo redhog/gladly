@@ -252,7 +252,7 @@ getMasterCanvas().schedulePlotRender(this)
 
 Remove `this._rafId`, `this._rendering`, and the double-RAF state from Plot — they move into MasterCanvas.
 
-The blocked-lag EMA (`this._blockedLag`) is retained on Plot since it measures that plot's own render time versus its RAF wait time.
+The blocked-lag EMA field (`this._blockedLag`) and its reader are retained on Plot, but the **writer** that measured render time versus RAF wait was lost in this refactor (its sole home was the deleted per-plot RAF callback). It was later reinstated in the MasterCanvas-era render path — `MasterCanvas.schedulePlotRender` stamps `plot._scheduledAt`, and `Plot._drawSync()` recomputes the EMA from that stamp and its own draw duration. See `docs/plans/done/axis-link-propagation-blowup.md`.
 
 ### `ResizeObserver`
 

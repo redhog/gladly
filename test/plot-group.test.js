@@ -132,3 +132,98 @@ describe('PlotGroup', () => {
     assert.doesNotThrow(() => group.remove('doesNotExist'))
   })
 })
+
+// ─── autoLink hub topology (O(K) propagation) ──────────────────────────────────
+
+describe('PlotGroup autoLink hub', () => {
+  let containers, plots, group
+
+  // Build K plots sharing one quantity kind ('input.x') on xaxis_bottom.
+  async function makeGroup(K) {
+    containers = []
+    plots = {}
+    for (let i = 0; i < K; i++) {
+      const c = makeContainer()
+      containers.push(c)
+      plots[`p${i}`] = new Plot(c)
+    }
+    group = new PlotGroup(plots, { autoLink: true })
+    const cfgs = {}
+    for (const name of Object.keys(plots)) cfgs[name] = PLOT_CONFIGS.plotA
+    await group.update({ data: { input: makeData() }, plots: cfgs })
+    return Object.values(plots)
+  }
+
+  afterEach(() => {
+    group?.destroy()
+    for (const p of Object.values(plots ?? {})) p.destroy()
+    for (const c of containers ?? []) document.body.removeChild(c)
+    group = null; plots = null; containers = null
+  })
+
+  it('one setDomain propagates to all K axes exactly once, in O(K) calls', async () => {
+    const K = 6
+    const ps = await makeGroup(K)
+    const axes = ps.map(p => p.axes.xaxis_bottom)
+
+    // Count every real-axis setDomain invocation (including guarded no-op echoes).
+    let axisCalls = 0
+    for (const ax of axes) {
+      const orig = ax.setDomain.bind(ax)
+      ax.setDomain = (d, o) => { axisCalls++; return orig(d, o) }
+    }
+    // Count the hub's broadcast fan-out iterations.
+    const hub = group._hubs.get('input.x')
+    assert.ok(hub, 'a single hub exists for the shared quantity kind')
+    let hubEntered = 0
+    const hubOrig = hub.setDomain.bind(hub)
+    hub.setDomain = (d, o) => { hubEntered++; return hubOrig(d, o) }
+
+    axes[0].setDomain([0.2, 0.8])
+
+    // Every linked axis ends on the new domain, exactly once each.
+    for (const ax of axes) assert.deepEqual(ax.getDomain(), [0.2, 0.8])
+    // O(K): the origin + each leaf applies once, plus K cheap guarded echoes —
+    // far below the factorial blow-up a complete graph would produce for K=6.
+    assert.isAtMost(axisCalls, 3 * K)
+    // The hub is the single choke point: entered once per logical change
+    // (every leaf's echo back into it is a guarded no-op that still invokes it).
+    assert.isAtMost(hubEntered, K)
+    assert.isAtLeast(hubEntered, 1)
+  })
+
+  it('K = 3 axes mirror each other and reset propagates as a concrete range', async () => {
+    const ps = await makeGroup(3)
+    const [a, b, c] = ps.map(p => p.axes.xaxis_bottom)
+
+    b.setDomain([0.3, 0.6])
+    assert.deepEqual(a.getDomain(), [0.3, 0.6])
+    assert.deepEqual(c.getDomain(), [0.3, 0.6])
+
+    // Reset one axis to its data range — a concrete [min,max] must reach them all.
+    a.setDomain(null)
+    const resetDomain = a.getDomain()
+    assert.isArray(resetDomain)
+    assert.isFinite(resetDomain[0]); assert.isFinite(resetDomain[1])
+    assert.deepEqual(b.getDomain(), resetDomain)
+    assert.deepEqual(c.getDomain(), resetDomain)
+  })
+
+  it('panning one axis leaves it on the dragged domain (no echo snap-back)', async () => {
+    const ps = await makeGroup(4)
+    ps[0].axes.xaxis_bottom.setDomain([0.15, 0.85])
+    assert.deepEqual(ps[0].axes.xaxis_bottom.getDomain(), [0.15, 0.85])
+  })
+
+  it('a leaf plot receives the origin plot as sourcePlot through the hub', async () => {
+    const ps = await makeGroup(3)
+    const origin = ps[0]
+    const leaf = ps[2]
+    let seen
+    const sr = leaf.scheduleRender.bind(leaf)
+    leaf.scheduleRender = (src) => { if (src) seen = src; return sr(src) }
+
+    origin.axes.xaxis_bottom.setDomain([0.25, 0.75])
+    assert.strictEqual(seen, origin, 'leaf sees the true origin plot, not the hub')
+  })
+})

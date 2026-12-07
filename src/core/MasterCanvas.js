@@ -124,6 +124,10 @@ class MasterCanvas {
   }
 
   schedulePlotRender(plot) {
+    // Stamp when the plot first enters the dirty set; coalesced re-marks keep the
+    // earliest time, so the RAF-wait the _blockedLag EMA reads measures the full
+    // schedule→render latency (matching the old per-RAF schedTime).
+    if (!this._dirtyPlots.has(plot)) plot._scheduledAt = performance.now()
     this._dirtyPlots.add(plot)
     this._scheduleRAF()
   }

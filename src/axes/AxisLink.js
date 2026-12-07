@@ -16,8 +16,12 @@ export function linkAxes(axis1, axis2) {
     throw new Error(`Cannot link axes with incompatible quantity kinds: ${qk1} vs ${qk2}`)
   }
 
-  const cb1 = (domain) => axis2.setDomain(domain, { sourcePlot: axis1._plot })
-  const cb2 = (domain) => axis1.setDomain(domain, { sourcePlot: axis2._plot })
+  // Forward the received origin plot rather than recomputing it from the local
+  // neighbour: with a LinkedAxis hub in the middle (no _plot of its own) the
+  // true origin must survive the hop. Falls back to the local plot when the
+  // option is absent (e.g. the axis→hub leg, where the hub carries no origin).
+  const cb1 = (domain, opts) => axis2.setDomain(domain, { sourcePlot: opts?.sourcePlot ?? axis1._plot })
+  const cb2 = (domain, opts) => axis1.setDomain(domain, { sourcePlot: opts?.sourcePlot ?? axis2._plot })
 
   axis1.subscribe(cb1)
   axis2.subscribe(cb2)

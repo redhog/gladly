@@ -1,5 +1,6 @@
 import { AXES } from "../axes/AxisRegistry.js"
 import { linkAxes } from "../axes/AxisLink.js"
+import { LinkedAxis } from "../axes/LinkedAxis.js"
 import { linkSelections } from "../selection/SelectionLink.js"
 import { normalizeData } from "../data/Data.js"
 
@@ -24,6 +25,8 @@ export class PlotGroup {
     this._autoLink = autoLink
     // key → { unlink, plotA, plotB }
     this._links = new Map()
+    // quantityKind → LinkedAxis relay hub (shared by every spoke of that QK)
+    this._hubs = new Map()
 
     for (const [name, plot] of Object.entries(plots)) {
       this._plots.set(name, plot)
@@ -110,6 +113,7 @@ export class PlotGroup {
   destroy() {
     for (const entry of this._links.values()) entry.unlink()
     this._links.clear()
+    this._hubs.clear()
   }
 
   // ─── Internal ─────────────────────────────────────────────────────────────
@@ -138,18 +142,17 @@ export class PlotGroup {
       }
     }
 
-    // Determine which links should exist.
+    // Determine which spoke links should exist. Each QK shared by ≥2 axes gets a
+    // single LinkedAxis hub; every sharing axis links to that hub. This is a star
+    // topology (K edges per QK), not a complete graph (K·(K−1)/2 edges), so one
+    // domain change propagates to all K axes in O(K) instead of blowing up.
     const desiredKeys = new Set()
-    for (const entries of qkAxes.values()) {
+    for (const [qk, entries] of qkAxes) {
       if (entries.length < 2) continue
-      for (let i = 0; i < entries.length; i++) {
-        for (let j = i + 1; j < entries.length; j++) {
-          desiredKeys.add(_linkKey(entries[i], entries[j]))
-        }
-      }
+      for (const e of entries) desiredKeys.add(_spokeKey(qk, e))
     }
 
-    // Remove stale links.
+    // Remove stale spoke links (and selection links, which are re-added below).
     for (const [key, entry] of this._links) {
       if (!desiredKeys.has(key)) {
         entry.unlink()
@@ -157,23 +160,26 @@ export class PlotGroup {
       }
     }
 
-    // Create missing axis links.
-    for (const [, entries] of qkAxes) {
+    // Create missing spoke links, reusing (or creating) one hub per QK.
+    for (const [qk, entries] of qkAxes) {
       if (entries.length < 2) continue
-      for (let i = 0; i < entries.length; i++) {
-        for (let j = i + 1; j < entries.length; j++) {
-          const a = entries[i], b = entries[j]
-          const key = _linkKey(a, b)
-          if (this._links.has(key)) continue
+      let hub = this._hubs.get(qk)
+      if (!hub) { hub = new LinkedAxis(qk); this._hubs.set(qk, hub) }
+      for (const e of entries) {
+        const key = _spokeKey(qk, e)
+        if (this._links.has(key)) continue
 
-          const axisA = this._plots.get(a.plotName)._getAxis(a.axisId)
-          const axisB = this._plots.get(b.plotName)._getAxis(b.axisId)
-          // Both axes share the same QK (guaranteed by qkAxes grouping),
-          // so linkAxes() will not throw.
-          const handle = linkAxes(axisA, axisB)
-          this._links.set(key, { unlink: handle.unlink, plotA: a.plotName, plotB: b.plotName })
-        }
+        const axis = this._plots.get(e.plotName)._getAxis(e.axisId)
+        // The axis and the hub share the same QK (guaranteed by qkAxes grouping),
+        // so linkAxes() will not throw.
+        const handle = linkAxes(axis, hub)
+        this._links.set(key, { unlink: handle.unlink, plotA: e.plotName, plotB: null })
       }
+    }
+
+    // Drop hubs that no longer back any spoke.
+    for (const [qk, hub] of this._hubs) {
+      if (hub._listeners.size === 0) this._hubs.delete(qk)
     }
 
     // Collect selection names across plots and create missing selection links.
@@ -218,6 +224,11 @@ export class PlotGroup {
 function _push(map, key, value) {
   if (!map.has(key)) map.set(key, [])
   map.get(key).push(value)
+}
+
+/** Key for one axis→hub spoke: unique per (quantity kind, plot, axis). */
+function _spokeKey(qk, entry) {
+  return `hub:${qk}\0${entry.plotName}\0${entry.axisId}`
 }
 
 /** Canonical link key — lexicographically sorted so (A,B) === (B,A). */

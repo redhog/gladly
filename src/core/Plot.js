@@ -296,6 +296,7 @@ export class Plot extends GlBase {
     this._throttleTimerId = null
     this._pendingSourcePlot = null
     this._blockedLag = 0
+    this._scheduledAt = null
     this._lastRenderEnd = performance.now()
     this._is3D = false
     this._readyEpoch = -1   // the _initEpoch of the last update() that finished; see _isReady()
@@ -982,6 +983,7 @@ export class Plot extends GlBase {
   // transfers the resulting bitmap to this plot's display canvas. Because each plot
   // owns a real DOM canvas, the browser composites overlaps — no scissoring needed.
   _drawSync() {
+    const t0 = performance.now()
     this._syncBeforeDraw()
     if (!this._warnedMissingDomains && this.axisRegistry) {
       for (const axisId of AXES) {
@@ -1099,7 +1101,17 @@ export class Plot extends GlBase {
       }
     }
 
-    this._lastRenderEnd = performance.now()
+    // Update the blocked-lag EMA: how much of this frame's schedule→draw latency
+    // was NOT our own draw work (i.e. caused by other plots' renders ahead of us).
+    // Feeds scheduleRender()'s link backpressure throttle. A cheap plot stays ~0;
+    // a plot whose frames are repeatedly delayed by others accumulates lag.
+    const end = performance.now()
+    const dt  = end - t0                                               // own render time
+    const lag = this._scheduledAt != null ? t0 - this._scheduledAt : 0 // RAF wait
+    const blockedLag = Math.max(0, lag - dt)
+    this._blockedLag = this._blockedLag * (1 - BLOCKED_LAG_ALPHA) + blockedLag * BLOCKED_LAG_ALPHA
+    this._lastRenderEnd = end
+    this._scheduledAt = null
   }
 
   _buildLayerProps(layer, layerIdx, { pickMode = 0.0, viewport = null, mvp = null } = {}) {

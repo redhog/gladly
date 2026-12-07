@@ -102,7 +102,9 @@ export class Axis {
     try {
       this._plot.setAxisDomain(this._name, domain)
       this._plot.scheduleRender(sourcePlot)
-      for (const cb of this._listeners) cb(domain)
+      // Forward the true origin through the fan-out so it survives a relay hop
+      // (a LinkedAxis hub has no plot of its own to recompute it from).
+      for (const cb of this._listeners) cb(domain, { sourcePlot })
     } finally {
       this._propagating = false
     }
