@@ -1,24 +1,29 @@
 /**
- * A LinkedAxis is a neutral relay ("hub") for one quantity kind.
+ * A LinkedAxis is a neutral relay ("hub") for one connected component of the
+ * axis-link graph (and therefore one quantity kind).
  *
- * It implements the duck-typed axis interface that linkAxes() consumes
- * (quantityKind, getDomain(), setDomain(domain, opts), subscribe(cb),
- * unsubscribe(cb), plus _linkedAxes), but is a pure relay: it has no backing
- * plot, scale, or render. PlotGroup auto-linking wires every real axis sharing
- * a quantity kind to a single hub (a star topology, K edges) instead of linking
- * every pair directly (a complete graph, K·(K−1)/2 edges).
+ * It implements the duck-typed axis interface that AxisLink's spoke wiring
+ * consumes (quantityKind, getDomain(), setDomain(domain, opts), subscribe(cb),
+ * unsubscribe(cb)), but is a pure relay: it has no backing plot, scale, or
+ * render. Every real axis in the component is a spoke on this single hub, so one
+ * logical domain change propagates as a star (origin → hub → every other spoke).
  *
  * Because the hub is a single choke point whose _propagating guard is held
  * across its entire broadcast, a leaf axis echoing a change back to the hub
  * mid-broadcast hits the guard and returns immediately — so one logical domain
  * change costs O(K) setDomain calls instead of blowing up super-linearly.
+ *
+ * State owned by AxisLink.js (the only mutator):
+ *   _spokes: Map<Axis, { toHub, toAxis }> — member axes + their wired callbacks
+ *   _edges:  Array<{ a, b }>              — the edges among its spokes
  */
 export class LinkedAxis {
   constructor(quantityKind) {
     this._quantityKind = quantityKind
     this._domain       = null
     this._listeners    = new Set()
-    this._linkedAxes   = new Set()
+    this._spokes       = new Map()
+    this._edges        = []
     this._propagating  = false
   }
 

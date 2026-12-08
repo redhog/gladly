@@ -181,3 +181,152 @@ describe('linkAxes', () => {
     })
   })
 })
+
+// ─── linkAxes edge graph (shared hub, transitivity, split/merge) ────────────────
+
+describe('linkAxes edge graph', () => {
+  let containers, plots
+
+  // Build N independent plots, all updated with the same single-QK config.
+  async function makePlots(n) {
+    containers = []
+    plots = []
+    for (let i = 0; i < n; i++) {
+      const c = makeContainer()
+      containers.push(c)
+      const p = new Plot(c)
+      plots.push(p)
+      await p.update(basicUpdate(makeData()))
+    }
+    return plots.map(p => p.axes.xaxis_bottom)
+  }
+
+  afterEach(() => {
+    for (const p of plots ?? []) p.destroy()
+    for (const c of containers ?? []) document.body.removeChild(c)
+    plots = null; containers = null
+  })
+
+  it('chain shares one hub and propagates O(K) to all members', async () => {
+    const [a, b, c] = await makePlots(3)
+    linkAxes(a, b)
+    linkAxes(b, c)
+
+    // All three share exactly one hub.
+    assert.ok(a._hub)
+    assert.strictEqual(a._hub, b._hub)
+    assert.strictEqual(b._hub, c._hub)
+
+    // Count real-axis setDomain bodies per logical change: O(K), not factorial.
+    let calls = 0
+    for (const ax of [a, b, c]) {
+      const orig = ax.setDomain.bind(ax)
+      ax.setDomain = (d, o) => { calls++; return orig(d, o) }
+    }
+    a.setDomain([0.2, 0.8])
+    assert.deepEqual(b.getDomain(), [0.2, 0.8])
+    assert.deepEqual(c.getDomain(), [0.2, 0.8])
+    assert.isAtMost(calls, 3 * 3)
+  })
+
+  it('transitive mirror — setting any one axis mirrors to the other two', async () => {
+    const [a, b, c] = await makePlots(3)
+    linkAxes(a, b)
+    linkAxes(b, c)
+
+    c.setDomain([0.1, 0.4])
+    assert.deepEqual(a.getDomain(), [0.1, 0.4])
+    assert.deepEqual(b.getDomain(), [0.1, 0.4])
+
+    b.setDomain([0.5, 0.9])
+    assert.deepEqual(a.getDomain(), [0.5, 0.9])
+    assert.deepEqual(c.getDomain(), [0.5, 0.9])
+  })
+
+  it('pairwise unlink on a chain splits correctly', async () => {
+    const [a, b, c] = await makePlots(3)
+    linkAxes(a, b)
+    const bc = linkAxes(b, c)
+
+    bc.unlink()
+    // a↔b still mirror.
+    a.setDomain([0.3, 0.7])
+    assert.deepEqual(b.getDomain(), [0.3, 0.7])
+    // c is now independent.
+    assert.notDeepEqual(c.getDomain(), [0.3, 0.7])
+    assert.isNull(c._hub)
+  })
+
+  it('unlink one edge of a triangle leaves all three linked', async () => {
+    const [a, b, c] = await makePlots(3)
+    const ab = linkAxes(a, b)
+    linkAxes(b, c)
+    linkAxes(a, c)
+
+    ab.unlink()
+    // a still reachable via a-c; all three stay in one component.
+    assert.ok(a._hub && b._hub && c._hub)
+    assert.strictEqual(a._hub, b._hub)
+    assert.strictEqual(b._hub, c._hub)
+    a.setDomain([0.25, 0.75])
+    assert.deepEqual(b.getDomain(), [0.25, 0.75])
+    assert.deepEqual(c.getDomain(), [0.25, 0.75])
+  })
+
+  it('merge of two groups, then unlink splits them back', async () => {
+    const [a, b, c, d] = await makePlots(4)
+    linkAxes(a, b)
+    linkAxes(c, d)
+    const bc = linkAxes(b, c)
+
+    // All four now share one hub and mirror.
+    assert.strictEqual(a._hub, d._hub)
+    a.setDomain([0.2, 0.6])
+    assert.deepEqual(b.getDomain(), [0.2, 0.6])
+    assert.deepEqual(c.getDomain(), [0.2, 0.6])
+    assert.deepEqual(d.getDomain(), [0.2, 0.6])
+
+    // Removing the joining edge splits back into {a,b} and {c,d}.
+    bc.unlink()
+    assert.strictEqual(a._hub, b._hub)
+    assert.strictEqual(c._hub, d._hub)
+    assert.notStrictEqual(a._hub, c._hub)
+
+    a.setDomain([0.1, 0.3])
+    assert.deepEqual(b.getDomain(), [0.1, 0.3])
+    assert.notDeepEqual(c.getDomain(), [0.1, 0.3])
+    assert.notDeepEqual(d.getDomain(), [0.1, 0.3])
+  })
+
+  it('sourcePlot survives through the hub in a chain', async () => {
+    const [a, b, c] = await makePlots(3)
+    linkAxes(a, b)
+    linkAxes(b, c)
+
+    let seen
+    const sr = plots[2].scheduleRender.bind(plots[2])
+    plots[2].scheduleRender = (src) => { if (src) seen = src; return sr(src) }
+
+    a.setDomain([0.25, 0.75])
+    assert.strictEqual(seen, plots[0], 'leaf sees the origin plot through the hub')
+  })
+
+  it('Plot.destroy detaches the destroyed axis from the hub', async () => {
+    const [a, b, c] = await makePlots(3)
+    linkAxes(a, b)
+    linkAxes(b, c)
+    const hub = a._hub
+
+    // Destroy the middle plot; its axis must leave the hub (no setDomain on a dead plot).
+    plots[1].destroy()
+    assert.isNull(b._hub)
+    assert.isFalse(hub._spokes.has(b))
+
+    // The surviving co-linked axes stay functional and still mirror each other.
+    a.setDomain([0.3, 0.7])
+    assert.deepEqual(c.getDomain(), [0.3, 0.7])
+
+    // afterEach will destroy plots[1] again — ensure that is a safe no-op.
+    plots.splice(1, 1)
+  })
+})

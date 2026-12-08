@@ -1,6 +1,5 @@
 import { AXES } from "../axes/AxisRegistry.js"
 import { linkAxes } from "../axes/AxisLink.js"
-import { LinkedAxis } from "../axes/LinkedAxis.js"
 import { linkSelections } from "../selection/SelectionLink.js"
 import { normalizeData } from "../data/Data.js"
 
@@ -25,8 +24,6 @@ export class PlotGroup {
     this._autoLink = autoLink
     // key → { unlink, plotA, plotB }
     this._links = new Map()
-    // quantityKind → LinkedAxis relay hub (shared by every spoke of that QK)
-    this._hubs = new Map()
 
     for (const [name, plot] of Object.entries(plots)) {
       this._plots.set(name, plot)
@@ -50,6 +47,10 @@ export class PlotGroup {
     const plot = this._plots.get(name)
     if (plot._group === this) plot._group = null
     this._plots.delete(name)
+    // Under autoLink the star is centred on a representative axis; if the removed
+    // plot held the representative, unlinking its edges would detach every
+    // survivor. Re-star the survivors so they keep mirroring each other.
+    if (this._autoLink) this._updateAutoLinks()
   }
 
   /**
@@ -113,7 +114,6 @@ export class PlotGroup {
   destroy() {
     for (const entry of this._links.values()) entry.unlink()
     this._links.clear()
-    this._hubs.clear()
   }
 
   // ─── Internal ─────────────────────────────────────────────────────────────
@@ -142,17 +142,18 @@ export class PlotGroup {
       }
     }
 
-    // Determine which spoke links should exist. Each QK shared by ≥2 axes gets a
-    // single LinkedAxis hub; every sharing axis links to that hub. This is a star
-    // topology (K edges per QK), not a complete graph (K·(K−1)/2 edges), so one
-    // domain change propagates to all K axes in O(K) instead of blowing up.
+    // Determine which edges should exist. For each QK shared by ≥2 axes, link the
+    // first entry (the representative) to each other entry — a star of K−1 edges.
+    // The shared linkAxes layer auto-creates/reuses one hub per connected
+    // component, so one domain change propagates to all K axes in O(K).
     const desiredKeys = new Set()
     for (const [qk, entries] of qkAxes) {
       if (entries.length < 2) continue
-      for (const e of entries) desiredKeys.add(_spokeKey(qk, e))
+      const rep = entries[0]
+      for (let i = 1; i < entries.length; i++) desiredKeys.add(_edgeKey(qk, rep, entries[i]))
     }
 
-    // Remove stale spoke links (and selection links, which are re-added below).
+    // Remove stale edge links (and selection links, which are re-added below).
     for (const [key, entry] of this._links) {
       if (!desiredKeys.has(key)) {
         entry.unlink()
@@ -160,26 +161,22 @@ export class PlotGroup {
       }
     }
 
-    // Create missing spoke links, reusing (or creating) one hub per QK.
+    // Create missing edges via the shared linkAxes (all sharing one hub per QK).
     for (const [qk, entries] of qkAxes) {
       if (entries.length < 2) continue
-      let hub = this._hubs.get(qk)
-      if (!hub) { hub = new LinkedAxis(qk); this._hubs.set(qk, hub) }
-      for (const e of entries) {
-        const key = _spokeKey(qk, e)
+      const rep = entries[0]
+      const repAxis = this._plots.get(rep.plotName)._getAxis(rep.axisId)
+      for (let i = 1; i < entries.length; i++) {
+        const e = entries[i]
+        const key = _edgeKey(qk, rep, e)
         if (this._links.has(key)) continue
 
         const axis = this._plots.get(e.plotName)._getAxis(e.axisId)
-        // The axis and the hub share the same QK (guaranteed by qkAxes grouping),
-        // so linkAxes() will not throw.
-        const handle = linkAxes(axis, hub)
-        this._links.set(key, { unlink: handle.unlink, plotA: e.plotName, plotB: null })
+        // All axes in this group share the same QK (guaranteed by qkAxes
+        // grouping), so linkAxes() will not throw.
+        const handle = linkAxes(repAxis, axis)
+        this._links.set(key, { unlink: handle.unlink, plotA: rep.plotName, plotB: e.plotName })
       }
-    }
-
-    // Drop hubs that no longer back any spoke.
-    for (const [qk, hub] of this._hubs) {
-      if (hub._listeners.size === 0) this._hubs.delete(qk)
     }
 
     // Collect selection names across plots and create missing selection links.
@@ -226,9 +223,9 @@ function _push(map, key, value) {
   map.get(key).push(value)
 }
 
-/** Key for one axis→hub spoke: unique per (quantity kind, plot, axis). */
-function _spokeKey(qk, entry) {
-  return `hub:${qk}\0${entry.plotName}\0${entry.axisId}`
+/** Key for one edge: unique per (quantity kind, representative axis, spoke axis). */
+function _edgeKey(qk, rep, entry) {
+  return `hub:${qk}\0${rep.plotName}\0${rep.axisId}--${entry.plotName}\0${entry.axisId}`
 }
 
 /** Canonical link key — lexicographically sorted so (A,B) === (B,A). */

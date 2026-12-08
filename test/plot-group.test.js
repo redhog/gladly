@@ -1,5 +1,5 @@
 import { assert } from '@esm-bundle/chai'
-import { Plot, PlotGroup } from '../src/index.js'
+import { Plot, PlotGroup, Colorbar } from '../src/index.js'
 
 const WIDTH = 200, HEIGHT = 200
 
@@ -172,9 +172,11 @@ describe('PlotGroup autoLink hub', () => {
       const orig = ax.setDomain.bind(ax)
       ax.setDomain = (d, o) => { axisCalls++; return orig(d, o) }
     }
-    // Count the hub's broadcast fan-out iterations.
-    const hub = group._hubs.get('input.x')
+    // Count the hub's broadcast fan-out iterations. The hub now lives on the
+    // link graph, reachable from any spoke axis; all K axes share one hub.
+    const hub = axes[0]._hub
     assert.ok(hub, 'a single hub exists for the shared quantity kind')
+    for (const ax of axes) assert.strictEqual(ax._hub, hub, 'all axes share one hub')
     let hubEntered = 0
     const hubOrig = hub.setDomain.bind(hub)
     hub.setDomain = (d, o) => { hubEntered++; return hubOrig(d, o) }
@@ -225,5 +227,85 @@ describe('PlotGroup autoLink hub', () => {
 
     origin.axes.xaxis_bottom.setDomain([0.25, 0.75])
     assert.strictEqual(seen, origin, 'leaf sees the true origin plot, not the hub')
+  })
+
+  it('remove() of the representative re-stars the survivors', async () => {
+    await makeGroup(3)
+    // p0 holds the representative (entries[0] of the shared QK).
+    group.remove('p0')
+    const b = plots.p1.axes.xaxis_bottom
+    const c = plots.p2.axes.xaxis_bottom
+    // Survivors still share a hub and mirror each other.
+    assert.ok(b._hub)
+    assert.strictEqual(b._hub, c._hub)
+    b.setDomain([0.3, 0.6])
+    assert.deepEqual(c.getDomain(), [0.3, 0.6])
+  })
+})
+
+// ─── Float widget round-trip against a grouped target ──────────────────────────
+
+// A Colorbar Float links its spatial axis to the target plot's colour axis via the
+// same manual linkAxes() path, and calls handle.unlink() in destroy(). With the
+// shared-hub mechanism it joins the group's hub for that quantity kind (one endpoint
+// already linked), so it syncs with every grouped plot — not just the target — and
+// its destroy() detaches only its own axis, leaving the group intact.
+//
+// Hub identity is compared with === inside assert.isTrue, never handed to chai's deep
+// equality: a LinkedAxis references its spoke Axes, which reference their Plots, which
+// are deeply circular — chai's differ recurses that graph and dies on `e.toJSON`.
+describe('PlotGroup + Colorbar Float round-trip', () => {
+  const COLOR_QK = 'input.v'
+  let cA, cB, cBar, plotA, plotB, group, colorbar
+
+  const colorConfig = {
+    layers: [{ points: { xData: 'input.x', yData: 'input.y', vData: 'input.v' } }],
+    axes:   { [COLOR_QK]: { min: 0, max: 1 } },
+  }
+
+  function makeColorData(n = 100) {
+    const d = makeData(n)
+    const v = new Float32Array(n)
+    for (let i = 0; i < n; i++) v[i] = i / (n - 1)
+    return { ...d, v }
+  }
+
+  beforeEach(async () => {
+    cA = makeContainer(); cB = makeContainer(); cBar = makeContainer()
+    plotA = new Plot(cA); plotB = new Plot(cB)
+    group = new PlotGroup({ plotA, plotB }, { autoLink: true })
+    await group.update({ data: { input: makeColorData() }, plots: { plotA: colorConfig, plotB: colorConfig } })
+  })
+
+  afterEach(() => {
+    colorbar?.destroy()
+    group?.destroy()
+    plotA.destroy(); plotB.destroy()
+    for (const c of [cA, cB, cBar]) document.body.removeChild(c)
+  })
+
+  it('a colorbar linked to a grouped target joins its hub, then detaches cleanly on destroy', async () => {
+    // The group's two colour axes (shared QK) are auto-linked onto one hub.
+    const hub = plotA.axes[COLOR_QK]._hub
+    assert.ok(hub, 'grouped colour axes share a hub')
+    assert.isTrue(plotB.axes[COLOR_QK]._hub === hub)
+
+    // The colorbar links its spatial axis to plotA's colour axis → it joins that hub.
+    colorbar = new Colorbar(cBar, plotA, COLOR_QK, { orientation: 'horizontal' })
+    await colorbar.forceUpdate()
+    const barAxis = colorbar.axes.xaxis_bottom
+    assert.isTrue(barAxis._hub === hub, 'widget axis joins the group hub')
+
+    // Destroying the widget unlinks only its edge; the group stays intact. (removeEdge
+    // rebuilds a fresh hub per surviving component, so the group's hub identity may
+    // change on the split — only membership and mirroring must hold.)
+    colorbar.destroy()
+    colorbar = null
+    assert.isNull(barAxis._hub, 'widget axis detached')
+    assert.ok(plotA.axes[COLOR_QK]._hub, 'group still hubbed')
+    assert.isTrue(plotA.axes[COLOR_QK]._hub === plotB.axes[COLOR_QK]._hub, 'group shares one hub')
+
+    plotA.axes[COLOR_QK].setDomain([0.2, 0.7])
+    assert.deepEqual(plotB.getAxisDomain(COLOR_QK), [0.2, 0.7], 'group still mirrors')
   })
 })
