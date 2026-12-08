@@ -22,7 +22,6 @@ import { LassoInteraction, LASSO_MODES } from "../selection/LassoInteraction.js"
 import { getMasterCanvas } from "./MasterCanvas.js"
 import { globalResourceRegistry } from "./ResourceRegistry.js"
 import { TICK_BAND_PX } from "../axes/Axis.js"
-import { detachSpoke } from "../axes/AxisLink.js"
 
 // 3D plots keep a fixed full margin on every side — the 2D band math (tick / label /
 // title bands) does not apply to axes drawn in model space.
@@ -1348,7 +1347,7 @@ export class Plot extends GlBase {
     this._floats.clear()
 
     for (const axis of this._axisCache.values()) {
-      if (axis._hub) detachSpoke(axis._hub, axis)   // also drops the hub→axis callback
+      if (axis._hub) axis._hub.detachSpoke(axis)   // also drops the hub→axis callback
       axis._listeners.clear()
     }
 

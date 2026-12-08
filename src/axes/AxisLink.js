@@ -34,14 +34,14 @@ export function linkAxes(a, b) {
     hub = (a._hub === b._hub) ? a._hub : mergeHubs(a._hub, b._hub)
   } else if (a._hub) {
     hub = a._hub
-    if (!hub._spokes.has(b)) attachSpoke(hub, b)
+    if (!hub._spokes.has(b)) hub.attachSpoke(b)
   } else if (b._hub) {
     hub = b._hub
-    if (!hub._spokes.has(a)) attachSpoke(hub, a)
+    if (!hub._spokes.has(a)) hub.attachSpoke(a)
   } else {
     hub = new LinkedAxis(qa || qb)
-    attachSpoke(hub, a)
-    attachSpoke(hub, b)
+    hub.attachSpoke(a)
+    hub.attachSpoke(b)
   }
 
   // 3. Record the edge; unlink removes exactly this edge.
@@ -50,39 +50,10 @@ export function linkAxes(a, b) {
   return { unlink: () => removeEdge(edge) }
 }
 
-// ─── Spoke wiring ───────────────────────────────────────────────────────────
-
-// Attach `axis` as a spoke on `hub`: adopt/validate the QK, wire the two
-// forwarding callbacks, and record them so the spoke can be detached precisely.
-//
-// Forwarding mirrors the direct-link semantics: the origin plot is forwarded
-// end-to-end, falling back to the local plot on the axis→hub leg and to null on
-// the hub→axis leg (the hub carries no plot of its own).
-function attachSpoke(hub, axis) {
-  const aqk = axis.quantityKind
-  if (aqk) {
-    if (hub._quantityKind && hub._quantityKind !== aqk) throw incompatible(hub._quantityKind, aqk)
-    hub._quantityKind ??= aqk
-  }
-  const toHub  = (domain, opts) => hub.setDomain(domain,  { sourcePlot: opts?.sourcePlot ?? axis._plot })
-  const toAxis = (domain, opts) => axis.setDomain(domain, { sourcePlot: opts?.sourcePlot ?? null })
-  axis.subscribe(toHub)   // axis → hub
-  hub.subscribe(toAxis)   // hub  → axis
-  hub._spokes.set(axis, { toHub, toAxis })
-  axis._hub = hub
-}
-
-export function detachSpoke(hub, axis) {
-  const cbs = hub._spokes.get(axis)
-  if (!cbs) return
-  axis.unsubscribe(cbs.toHub)
-  hub.unsubscribe(cbs.toAxis)
-  hub._spokes.delete(axis)
-  axis._hub = null
-}
+// ─── Hub merge ────────────────────────────────────────────────────────────────
 
 // Merge hub G into hub H (keeping the larger as H), moving every spoke and edge.
-// Returns the surviving hub.
+// Returns the surviving hub. (Spoke attach/detach themselves live on LinkedAxis.)
 function mergeHubs(h1, h2) {
   let H = h1, G = h2
   if (G._spokes.size > H._spokes.size) { H = h2; G = h1 }
@@ -90,8 +61,8 @@ function mergeHubs(h1, h2) {
     throw incompatible(H._quantityKind, G._quantityKind)
   }
   for (const s of [...G._spokes.keys()]) {
-    detachSpoke(G, s)
-    if (!H._spokes.has(s)) attachSpoke(H, s)
+    G.detachSpoke(s)
+    if (!H._spokes.has(s)) H.attachSpoke(s)
   }
   H._edges.push(...G._edges)
   return H
@@ -112,12 +83,12 @@ function removeEdge(edge) {
 
   const spokes = [...hub._spokes.keys()]
   const edges  = [...hub._edges]
-  for (const s of spokes) detachSpoke(hub, s)   // hub now empty; discarded
+  for (const s of spokes) hub.detachSpoke(s)   // hub now empty; discarded
 
   for (const component of connectedComponents(spokes, edges)) {
     if (component.nodes.length < 2) continue    // singleton: stays detached
     const nh = new LinkedAxis(null)
-    for (const s of component.nodes) attachSpoke(nh, s)   // re-adopts QK from spokes
+    for (const s of component.nodes) nh.attachSpoke(s)   // re-adopts QK from spokes
     nh._edges = component.edges
   }
 }
